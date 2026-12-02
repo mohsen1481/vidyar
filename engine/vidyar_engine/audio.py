@@ -1,0 +1,283 @@
+"""Audio analysis: loading, envelopes, voice activity detection, quality scoring, enhancement."""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from .config import assets_dir
+from .ffmpeg_utils import ffmpeg_path, popen_kwargs, run_ffmpeg
+
+log = logging.getLogger("vidyar.audio")
+
+
+def load_wav(path: Path | str) -> tuple[np.ndarray, int]:
+    x, sr = sf.read(str(path), dtype="float32", always_2d=False)
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    return x, sr
+
+
+def rms_db(x: np.ndarray, sr: int, hop: float = 0.01) -> np.ndarray:
+    """RMS energy in dBFS per hop (10 ms default)."""
+    n = max(1, int(sr * hop))
+    frames = len(x) // n
+    if frames == 0:
+        return np.array([-100.0])
+    y = x[: frames * n].reshape(frames, n)
+    rms = np.sqrt(np.mean(y.astype(np.float64) ** 2, axis=1) + 1e-12)
+    return 20 * np.log10(rms + 1e-9)
+
+
+# ---------------------------------------------------------------- VAD
+
+class SileroVAD:
+    """Silero VAD v5 via onnxruntime (16 kHz, 512-sample windows)."""
+
+    def __init__(self) -> None:
+        import onnxruntime as ort
+
+        path = assets_dir() / "models" / "silero_vad.onnx"
+        opts = ort.SessionOptions()
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = 1
+        self.sess = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
+        self.inputs = {i.name for i in self.sess.get_inputs()}
+
+    def probs(self, x: np.ndarray, progress=None) -> np.ndarray:
+        win, ctx = 512, 64
+        state = np.zeros((2, 1, 128), dtype=np.float32)
+        context = np.zeros((1, ctx), dtype=np.float32)
+        sr = np.array(16000, dtype=np.int64)
+        n = len(x) // win
+        out = np.zeros(n, dtype=np.float32)
+        for i in range(n):
+            chunk = x[i * win:(i + 1) * win][None, :].astype(np.float32)
+            inp = np.concatenate([context, chunk], axis=1)
+            o, state = self.sess.run(None, {"input": inp, "state": state, "sr": sr})
+            out[i] = float(o.reshape(-1)[0])
+            context = inp[:, -ctx:]
+            if progress is not None and i % 3000 == 0:
+                progress.update(i / max(1, n), "تشخیص گفتار")
+        return out  # one value per 32 ms
+
+
+def _regions_from_mask(mask: np.ndarray, step: float, min_speech: float, min_silence: float) -> list[tuple[float, float]]:
+    regions: list[list[float]] = []
+    start = None
+    for i, v in enumerate(mask):
+        if v and start is None:
+            start = i
+        elif not v and start is not None:
+            regions.append([start * step, i * step])
+            start = None
+    if start is not None:
+        regions.append([start * step, len(mask) * step])
+    merged: list[list[float]] = []
+    for r in regions:
+        if merged and r[0] - merged[-1][1] < min_silence:
+            merged[-1][1] = r[1]
+        else:
+            merged.append(r)
+    return [(a, b) for a, b in merged if b - a >= min_speech]
+
+
+def speech_regions(x16k: np.ndarray, progress=None, threshold: float = 0.5) -> tuple[list[tuple[float, float]], str]:
+    """Return speech regions in seconds and the method used."""
+    try:
+        vad = SileroVAD()
+        p = vad.probs(x16k, progress)
+        # hysteresis
+        mask = np.zeros_like(p, dtype=bool)
+        on = False
+        for i, v in enumerate(p):
+            if not on and v >= threshold:
+                on = True
+            elif on and v < threshold - 0.15:
+                on = False
+            mask[i] = on
+        return _regions_from_mask(mask, 512 / 16000, 0.12, 0.10), "silero"
+    except Exception as e:  # noqa: BLE001
+        log.warning("silero vad unavailable (%s); using energy VAD", e)
+        return energy_regions(x16k, 16000), "energy"
+
+
+def energy_regions(x: np.ndarray, sr: int) -> list[tuple[float, float]]:
+    db = rms_db(x, sr, 0.02)
+    noise = np.percentile(db, 10)
+    speech = np.percentile(db, 90)
+    thr = noise + max(6.0, (speech - noise) * 0.35)
+    return _regions_from_mask(db > thr, 0.02, 0.12, 0.12)
+
+
+# ---------------------------------------------------------------- quality
+
+def quality(x: np.ndarray, sr: int, regions: list[tuple[float, float]] | None = None) -> dict:
+    """Estimate recording quality. Higher score is better (0..100)."""
+    if len(x) == 0:
+        return {"score": 0}
+    db = rms_db(x, sr, 0.02)
+    if regions:
+        mask = np.zeros(len(db), dtype=bool)
+        for a, b in regions:
+            mask[int(a / 0.02):int(b / 0.02)] = True
+        sp = db[mask] if mask.any() else db
+        ns = db[~mask] if (~mask).any() else db
+    else:
+        sp = db[db > np.percentile(db, 60)]
+        ns = db[db < np.percentile(db, 20)]
+    speech_level = float(np.median(sp))
+    noise_floor = float(np.percentile(ns, 50))
+    snr = speech_level - noise_floor
+    clip = float(np.mean(np.abs(x) > 0.985))
+    # bandwidth: spectral rolloff of loud frames (sampled)
+    n = 2048
+    idx = np.linspace(0, max(0, len(x) - n - 1), num=min(200, max(1, len(x) // n))).astype(int)
+    spec = np.zeros(n // 2 + 1)
+    for i in idx:
+        seg = x[i:i + n]
+        if len(seg) < n or np.sqrt(np.mean(seg ** 2)) < 1e-3:
+            continue
+        spec += np.abs(np.fft.rfft(seg * np.hanning(n)))
+    rolloff = 0.0
+    if spec.sum() > 0:
+        c = np.cumsum(spec) / spec.sum()
+        rolloff = float(np.searchsorted(c, 0.95) * sr / n)
+    score = 0.0
+    score += np.clip((snr - 10) / 35, 0, 1) * 55
+    score += np.clip((rolloff - 3000) / 9000, 0, 1) * 25
+    score += np.clip(1 - clip * 200, 0, 1) * 10
+    score += np.clip((speech_level + 45) / 25, 0, 1) * 10
+    return {"score": round(float(score), 1), "snr_db": round(snr, 1), "speech_db": round(speech_level, 1),
+            "noise_db": round(noise_floor, 1), "clipping": round(clip * 100, 3), "bandwidth_hz": round(rolloff)}
+
+
+# ---------------------------------------------------------------- enhancement
+
+def measure_loudness(path: Path) -> dict:
+    r = subprocess.run([ffmpeg_path(), "-hide_banner", "-nostdin", "-i", str(path), "-af",
+                        "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
+    txt = r.stderr
+    import json
+    s = txt.rfind("{")
+    e = txt.rfind("}")
+    try:
+        return json.loads(txt[s:e + 1])
+    except Exception:
+        return {}
+
+
+def enhance_voice(src: Path, dst: Path, settings: dict, progress=None, duration: float = 0.0,
+                  deepfilter: str | None = None) -> Path:
+    """Denoise + EQ + loudness normalize a voice track (wav in, wav out, 48 kHz)."""
+    work = src
+    mode = settings.get("denoise", "auto")
+    if mode in ("deepfilter", "auto") and deepfilter:
+        try:
+            out_dir = dst.parent / "df_out"
+            out_dir.mkdir(exist_ok=True)
+            tmp48 = dst.parent / "df_in.wav"
+            run_ffmpeg(["-i", str(work), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(tmp48)])
+            if progress:
+                progress.update(0.1, "حذف نویز هوشمند")
+            proc = subprocess.run([deepfilter, "-o", str(out_dir), str(tmp48)], capture_output=True, text=True, **popen_kwargs())
+            cand = out_dir / tmp48.name
+            if proc.returncode == 0 and cand.exists():
+                work = cand
+                mode = "done"
+            else:
+                log.warning("deep-filter failed: %s", proc.stderr[-500:])
+        except Exception as e:  # noqa: BLE001
+            log.warning("deep-filter error: %s", e)
+    filters = ["highpass=f=70", "lowpass=f=16000"]
+    if mode in ("ffmpeg", "auto"):
+        filters.append("afftdn=nf=-25:tn=1")
+    filters.append("acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120:makeup=2")
+    if settings.get("loudnorm", True):
+        target = float(settings.get("target_lufs", -14))
+        tmp = dst.parent / "pre_loud.wav"
+        run_ffmpeg(["-i", str(work), "-af", ",".join(filters), "-ar", "48000", "-c:a", "pcm_s16le", str(tmp)],
+                   progress.sub(0.2, 0.6) if progress else None, duration, "بهبود صدا")
+        m = measure_loudness(tmp)
+        if m.get("input_i") and m["input_i"] not in ("-inf", "inf"):
+            ln = (f"loudnorm=I={target}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+                  f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m.get('target_offset', 0)}:linear=true")
+        else:
+            ln = f"loudnorm=I={target}:TP=-1.5:LRA=11"
+        run_ffmpeg(["-i", str(tmp), "-af", ln, "-ar", "48000", "-c:a", "pcm_s16le", str(dst)],
+                   progress.sub(0.6, 1.0) if progress else None, duration, "یکسان‌سازی بلندی صدا")
+        tmp.unlink(missing_ok=True)
+    else:
+        run_ffmpeg(["-i", str(work), "-af", ",".join(filters), "-ar", "48000", "-c:a", "pcm_s16le", str(dst)],
+                   progress, duration, "بهبود صدا")
+    return dst
+
+
+def mix_music(voice: Path, music: Path, dst: Path, volume_db: float = -26, duck: bool = True,
+              progress=None, duration: float = 0.0) -> Path:
+    """Loop music under voice, keep it very low and duck it while speaking."""
+    vol = f"volume={volume_db}dB"
+    fade_out = max(0.0, duration - 3)
+    if duck:
+        graph = (f"[1:a]aloop=loop=-1:size=2e9,atrim=0:{duration:.3f},{vol},afade=t=in:d=2,afade=t=out:st={fade_out:.3f}:d=3[m];"
+                 f"[0:a]asplit=2[v][sc];[m][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400[md];"
+                 f"[v][md]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]")
+    else:
+        graph = (f"[1:a]aloop=loop=-1:size=2e9,atrim=0:{duration:.3f},{vol},afade=t=in:d=2,afade=t=out:st={fade_out:.3f}:d=3[m];"
+                 f"[0:a][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]")
+    run_ffmpeg(["-i", str(voice), "-i", str(music), "-filter_complex", graph, "-map", "[out]", "-ar", "48000",
+                "-c:a", "pcm_s16le", str(dst)], progress, duration, "میکس موسیقی")
+    return dst
+
+
+def assemble(src_wav: Path, ranges: list[tuple[float, float]], dst: Path, time_map=None, fade_ms: float = 6.0,
+             progress=None) -> Path:
+    """Concatenate ranges (in master seconds) of a wav into dst, sample-accurate, with micro fades.
+
+    time_map: optional callable master_t -> source_t (sync offset/drift for the face-cam audio).
+    """
+    info = sf.info(str(src_wav))
+    sr, ch = info.samplerate, info.channels
+    fade = max(1, int(sr * fade_ms / 1000))
+    ramp_in = np.sin(np.linspace(0, np.pi / 2, fade)) ** 2
+    ramp_out = ramp_in[::-1]
+    total = len(ranges)
+    with sf.SoundFile(str(src_wav)) as fin, sf.SoundFile(str(dst), "w", samplerate=sr, channels=ch, subtype="PCM_16") as fout:
+        for i, (a, b) in enumerate(ranges):
+            n_out = int(round(b * sr)) - int(round(a * sr))
+            sa = time_map(a) if time_map else a
+            start = int(round(sa * sr))
+            buf = np.zeros((n_out, ch), dtype=np.float32)
+            if start < info.frames and n_out > 0:
+                s0 = max(0, start)
+                fin.seek(s0)
+                data = fin.read(n_out - (s0 - start), dtype="float32", always_2d=True)
+                buf[s0 - start:s0 - start + len(data)] = data
+            if n_out > 2 * fade:
+                buf[:fade] *= ramp_in[:, None]
+                buf[-fade:] *= ramp_out[:, None]
+            fout.write(buf)
+            if progress is not None and i % 20 == 0:
+                progress.update(i / max(1, total), "چیدن صدا")
+    return dst
+
+
+def wav_duration(path: Path) -> float:
+    try:
+        i = sf.info(str(path))
+        return i.frames / i.samplerate
+    except Exception:
+        return 0.0
+
+
+def safe_unlink(*paths: Path) -> None:
+    for p in paths:
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
