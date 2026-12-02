@@ -1,0 +1,15 @@
+node_modules/
+app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/
+app/src-tauri/engine-bin/*
+!app/src-tauri/engine-bin/README.txt
+engine/build/
+engine/dist/
+engine/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+testmedia/
+.vidyar_test_data/
+.DS_Store
