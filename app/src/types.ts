@@ -113,7 +113,8 @@ export interface Project {
   zooms: Zoom[];
   overlays: Overlay[];
   subtitles: { enabled: boolean; burn: boolean; cues: Cue[]; language: string; style: any; translations: Record<string, Cue[]>; burn_language?: string };
-  music: { asset: string; volume_db: number; duck: boolean };
+  music: { enabled?: boolean; asset: string };
+  qc: any;
   audio: any;
   brand: any;
   export: any;

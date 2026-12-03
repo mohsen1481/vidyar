@@ -3,7 +3,7 @@ import { get, post, put, subscribeJobs } from "./api";
 import { fmtSize, t } from "./i18n";
 import type { Job } from "./types";
 
-export type Page = "setup" | "home" | "new" | "editor" | "styles" | "queue" | "settings" | "help";
+export type Page = "setup" | "home" | "new" | "editor" | "brand" | "settings" | "help";
 
 interface Toast {
   id: number;

@@ -124,3 +124,46 @@ export const REASONS: Record<string, { label: string; color: string }> = {
 };
 
 export const reasonLabel = (r: string) => t(REASONS[r]?.label || r);
+
+export function More({ title, children, open = false }: { title: string; children: React.ReactNode; open?: boolean }) {
+  return (
+    <details className="more" open={open}>
+      <summary>{title}</summary>
+      <div className="more-b">{children}</div>
+    </details>
+  );
+}
+
+export function Segmented<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: { value: T; label: string }[] }) {
+  return (
+    <div className="seg">
+      {options.map((o) => (
+        <button key={o.value} className={value === o.value ? "on" : ""} onClick={() => onChange(o.value)} type="button">{o.label}</button>
+      ))}
+    </div>
+  );
+}
+
+export function Sheet({ title, onClose, children, wide = false }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+  return (
+    <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal sheet ${wide ? "wide" : ""}`}>
+        <div className="sheet-h">
+          <h3>{title}</h3>
+          <button className="x" onClick={onClose}>✕</button>
+        </div>
+        <div className="sheet-b">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export function Caps({ caps }: { caps?: { text?: boolean; vision?: boolean; audio?: boolean } }) {
+  if (!caps) return null;
+  const items: [keyof typeof caps, string][] = [["text", "متن"], ["vision", "تصویر"], ["audio", "صدا"]];
+  return (
+    <span className="caps">
+      {items.map(([k, l]) => <span key={k} className={`cap ${caps[k] ? "on" : ""}`}>{caps[k] ? "✓" : "✕"} {t(l)}</span>)}
+    </span>
+  );
+}
