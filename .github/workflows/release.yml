@@ -28,14 +28,24 @@ jobs:
           pip install -r requirements.txt "pyinstaller==6.*"
           pyinstaller vidyar-engine.spec --noconfirm
 
+      - name: Bundle FriBiDi (Persian text shaping for Pillow + Raqm)
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-x86_64-fribidi"
+          Copy-Item C:\msys64\mingw64\bin\libfribidi-0.dll engine/dist/vidyar-engine/
+          Copy-Item C:\msys64\mingw64\bin\libfribidi-0.dll engine/dist/vidyar-engine/_internal/
+
       - name: Smoke-test engine
         working-directory: engine
         shell: pwsh
         run: |
           $p = Start-Process -FilePath "dist/vidyar-engine/vidyar-engine.exe" -ArgumentList "--port 8765 --token ci" -PassThru
-          Start-Sleep -Seconds 20
+          Start-Sleep -Seconds 25
           $r = Invoke-RestMethod http://127.0.0.1:8765/health
           if (-not $r.ok) { throw "engine did not start" }
+          $te = Invoke-RestMethod -Headers @{ "X-Token" = "ci" } http://127.0.0.1:8765/textengine
+          Write-Host "Text engine: $($te | ConvertTo-Json)"
+          if (-not $te.raqm) { throw "Pillow Raqm (FriBiDi) not available in the bundle" }
           Stop-Process -Id $p.Id -Force
 
       - name: Copy engine into the app bundle
@@ -75,7 +85,7 @@ jobs:
 
   macos:
     # Unsigned build for testing. Signing/notarization needs an Apple Developer account (see docs/BUILD.md).
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -86,6 +96,8 @@ jobs:
         run: |
           pip install -r requirements.txt "pyinstaller==6.*"
           pyinstaller vidyar-engine.spec --noconfirm
+          brew install fribidi
+          cp "$(brew --prefix fribidi)/lib/libfribidi.0.dylib" dist/vidyar-engine/_internal/
           cp -R dist/vidyar-engine/* ../app/src-tauri/engine-bin/
       - uses: actions/setup-node@v4
         with:
