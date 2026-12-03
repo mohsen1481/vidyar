@@ -69,8 +69,24 @@ def test_auto_edit(proj):
     assert res["stats"]["final"] < res["stats"]["original"] - 3
 
 
+def _fake_music(path: Path) -> str:
+    import numpy as np
+    import soundfile as sf
+    sr = 48000
+    t = np.arange(sr * 8) / sr
+    x = 0.2 * (np.sin(2 * np.pi * 220 * t) + np.sin(2 * np.pi * 277 * t) + np.sin(2 * np.pi * 330 * t)) / 3
+    sf.write(str(path), x.astype("float32"), sr)
+    return str(path)
+
+
 def test_render(proj):
+    config.save_settings({"brand": {"music": _fake_music(MEDIA / "music.wav"), "outro": True, "outro_seconds": 5}})
     p = project.load(proj)
+    # simulate a moving face track to exercise the face-following crop (sendcmd)
+    face = next(s for s in p["sources"] if s["role"] == "face")
+    import json
+    track = [[t / 2, 0.3 + 0.4 * (t / 60), 0.4, 0.3] for t in range(0, 60)]
+    (project.cache_dir(proj) / f"facetrack_{face['id']}.json").write_text(json.dumps(track))
     p["layout"]["face_ranges"] = [{"id": "x", "s": 5.0, "e": 7.0}]
     p["overlays"].append({"id": "t1", "type": "text", "s": 1.5, "e": 4.0, "text": "سلام دنیا ChatGPT 2025", "enabled": True})
     p["zooms"].append({"id": "z1", "s": 9.0, "e": 13.0, "x": 0.3, "y": 0.3, "z": 1.8, "enabled": True})
@@ -81,6 +97,23 @@ def test_render(proj):
     from vidyar_engine.ffmpeg_utils import probe
     info = probe(res["path"])
     assert abs(info["duration"] - res["duration"]) < 0.25, (info["duration"], res["duration"])
+    assert res["outro"], res
+
+
+def test_finalize_with_qc(proj):
+    from vidyar_engine import qc
+    p = project.load(proj)
+    # sabotage: cut into the middle of a kept word so the QC must find and fix it
+    w = next(w for w in p["transcript"]["words"] if w["w"].lower().startswith("application"))
+    p["cuts"]["removals"].append({"id": "bad1", "s": round((w["s"] + w["e"]) / 2 + 0.02, 3), "e": round(w["e"] + 0.3, 3),
+                                  "reason": "manual", "enabled": True})
+    project.save(p)
+    out = run_job("final", lambda j: qc.finalize(project.load(proj), j, use_ai=False))
+    rep = project.load(proj)["qc"]
+    print("qc", out["qc"], [(i["kind"], i["t"], i["msg"]) for i in rep.get("fixed", [])][:6], rep["loudness"])
+    assert any(i["kind"] == "clipped_word" for i in rep.get("fixed", []))
+    assert rep["rounds"] == 1
+    assert rep["loudness"]["I"] is not None and abs(rep["loudness"]["I"] + 14) < 2
 
 
 def test_nle_and_youtube(proj):

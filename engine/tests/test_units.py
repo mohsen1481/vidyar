@@ -53,3 +53,21 @@ def test_sync_offset():
     shifted = np.concatenate([np.zeros(int(sr * 2.5), np.float32), base])[: len(base)]
     off, conf = sync.find_offset(base, shifted, sr, max_offset_s=10, analyze_s=50)
     assert abs(off - 2.5) < 0.02, off
+
+
+def test_textrender_layout_and_track(tmp_path):
+    from vidyar_engine import textrender as tr
+    if not tr.raqm_ok():
+        return
+    f = tr.font("Vazirmatn", "Black", 40)
+    toks = "این تست ChatGPT Pro است".split()
+    pos, _ = tr.layout(toks, f, rtl=True)
+    x = {toks[i]: px for i, px, _w in pos}
+    assert x["این"] > x["تست"] > x["ChatGPT"]          # RTL order of Persian words
+    assert x["است"] < x["ChatGPT"] < x["Pro"] < x["تست"]   # Latin run keeps left-to-right order inside the RTL line
+    img = tr.text_block("سلام دنیا", size=48, stroke=3, active=1)
+    assert img.width > 50 and img.height > 30
+    cues = [{"s": 0.5, "e": 1.5, "text": "سلام دنیا", "words": [{"w": "سلام", "s": 0.5, "e": 1.0}, {"w": "دنیا", "s": 1.0, "e": 1.5}]}]
+    cp, band = tr.subtitle_track(cues, 1280, {"karaoke": True, "size": 50}, 1.0, tmp_path)
+    text = cp.read_text()
+    assert text.count("duration") >= 3 and band > 50
