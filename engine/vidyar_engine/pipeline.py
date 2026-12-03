@@ -150,8 +150,13 @@ def do_sync(p: dict, job) -> dict:
         regs, _ = speech_regions(x[: sr * 600]) if len(x) > sr * 5 else ([], "")
         p["audio_quality"][s["id"]] = quality(x[: sr * 600], sr, regs)
     if not p.get("audio_locked"):
-        best = max(p["audio_quality"].items(), key=lambda kv: kv[1].get("score", 0))[0]
-        p["audio_source"] = best
+        pref = config.get("audio.source", "auto")
+        if pref == "screen":
+            p["audio_source"] = m["id"]
+        elif pref == "face":
+            p["audio_source"] = face["id"]
+        else:
+            p["audio_source"] = max(p["audio_quality"].items(), key=lambda kv: kv[1].get("score", 0))[0]
     p["steps"]["sync"] = True
     project.save(p)
     return p
@@ -240,40 +245,61 @@ def do_subtitles(p: dict, job, style: dict | None = None) -> dict:
     return p
 
 
+def do_track(p: dict, job) -> dict:
+    """Pre-compute face tracking for the camera source (used for crops that keep the head inside the frame)."""
+    from . import graphics
+    face = project.role_source(p, "face") or (project.master(p) if project.master(p).get("role") in ("main", "face") else None)
+    if face and face["probe"].get("has_video"):
+        try:
+            graphics.track_source(face["path"], face["probe"]["duration"],
+                                  project.cache_dir(p["id"]) / f"facetrack_{face['id']}.json", job)
+            p["steps"]["track"] = True
+            project.save(p)
+        except Exception as e:  # noqa: BLE001
+            log.warning("face tracking failed: %s", e)
+    return p
+
+
 def auto_edit(p: dict, job, opts: dict) -> dict:
-    """One-click: proxies -> sync -> transcribe -> cuts -> (subtitles) -> (script detection) -> (auto zoom)."""
-    steps = [("proxy", 0.08), ("sync", 0.07), ("transcribe", 0.55), ("cuts", 0.12), ("subtitles", 0.03),
-             ("script", 0.08), ("zoom", 0.07)]
+    """One click: proxies -> sync -> transcribe -> cuts -> (script detection) -> (subtitles) -> (auto zoom) ->
+    face tracking -> (render + quality check + auto fix)."""
+    finalize = bool(opts.get("render"))
+    w = {"proxy": 0.05, "sync": 0.05, "transcribe": 0.3, "cuts": 0.06, "script": 0.05, "subtitles": 0.02,
+         "zoom": 0.04, "track": 0.08}
+    scale_ = 0.6 if finalize else 1.0 / sum(w.values())
     pos = 0.0
 
-    def span(w):
+    def span(k):
         nonlocal pos
-        sp = job.sub(pos, pos + w)
-        pos += w
+        width = w[k] * scale_
+        sp = job.sub(pos, pos + width)
+        pos += width
         return sp
 
-    ensure_proxies(p, span(0.08))
+    ensure_proxies(p, span("proxy"))
     if len([s for s in p["sources"] if s["probe"].get("has_audio")]) > 1:
-        job.update(None, "هماهنگ‌سازی صدای دو ویدیو")
-        p = do_sync(p, span(0.07))
+        p = do_sync(p, span("sync"))
     else:
-        span(0.07)
-    p = do_transcribe(p, span(0.55))
-    p = do_cuts(p, span(0.12))
-    if opts.get("subtitles"):
-        p = do_subtitles(p, span(0.03))
-    else:
-        span(0.03)
+        span("sync")
+    p = do_transcribe(p, span("transcribe"))
+    p = do_cuts(p, span("cuts"))
+    sp = span("script")
     if opts.get("script_detect") and project.role_source(p, "face"):
         from . import smart
         try:
-            p = smart.detect_script_reading(p, span(0.08), use_ai=opts.get("script_ai", False))
+            p = smart.detect_script_reading(p, sp, use_ai=True)
         except UserError as e:
             log.info("script detection skipped: %s", e)
-    else:
-        span(0.08)
+    sp = span("subtitles")
+    if opts.get("subtitles"):
+        p = do_subtitles(p, sp)
+    sp = span("zoom")
     if opts.get("auto_zoom"):
         from . import smart
-        p = smart.auto_zoom(p, span(0.07))
-    p = project.load(p["id"])
-    return {"project": p["id"], "stats": p["cuts"].get("stats")}
+        p = smart.auto_zoom(p, sp)
+    p = do_track(project.load(p["id"]), span("track"))
+    result: dict = {"project": p["id"], "stats": project.load(p["id"])["cuts"].get("stats")}
+    if finalize:
+        from . import qc
+        result["final"] = qc.finalize(project.load(p["id"]), job.sub(pos, 1.0))
+    return result

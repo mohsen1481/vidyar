@@ -156,7 +156,43 @@ def quality(x: np.ndarray, sr: int, regions: list[tuple[float, float]] | None = 
             "noise_db": round(noise_floor, 1), "clipping": round(clip * 100, 3), "bandwidth_hz": round(rolloff)}
 
 
-# ---------------------------------------------------------------- enhancement
+# ---------------------------------------------------------------- measurement (ebur128 / astats)
+
+def ebur128(path: Path | str, start: float = 0.0, duration: float = 0.0) -> dict:
+    """Integrated loudness (LUFS), loudness range and true peak via FFmpeg's ebur128 filter."""
+    import re
+    cmd = [ffmpeg_path(), "-hide_banner", "-nostdin"]
+    if start:
+        cmd += ["-ss", f"{start:.3f}"]
+    if duration:
+        cmd += ["-t", f"{duration:.3f}"]
+    cmd += ["-i", str(path), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
+    txt = r.stderr[r.stderr.rfind("Summary:"):] if "Summary:" in r.stderr else r.stderr
+    def grab(rx):
+        m = re.search(rx, txt)
+        return float(m.group(1)) if m else None
+    return {"I": grab(r"I:\s+(-?[\d.]+|-inf) LUFS"), "LRA": grab(r"LRA:\s+(-?[\d.]+) LU"), "TP": grab(r"Peak:\s+(-?[\d.]+) dBFS")}
+
+
+def astats(path: Path | str) -> dict:
+    """Peak / RMS levels and clipping indicators via FFmpeg's astats filter."""
+    import re
+    r = subprocess.run([ffmpeg_path(), "-hide_banner", "-nostdin", "-i", str(path), "-vn", "-af",
+                        "astats=measure_perchannel=none", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
+    txt = r.stderr[r.stderr.rfind("Overall"):] if "Overall" in r.stderr else r.stderr
+    out = {}
+    for key, name in (("Peak level dB", "peak_db"), ("RMS level dB", "rms_db"), ("Noise floor dB", "noise_db"),
+                      ("Flat factor", "flat_factor"), ("Peak count", "peak_count")):
+        m = re.search(re.escape(key) + r":\s+(-?[\d.]+|-inf)", txt)
+        if m:
+            try:
+                out[name] = float(m.group(1))
+            except ValueError:
+                out[name] = -120.0
+    return out
+
 
 def measure_loudness(path: Path) -> dict:
     r = subprocess.run([ffmpeg_path(), "-hide_banner", "-nostdin", "-i", str(path), "-af",
@@ -172,67 +208,82 @@ def measure_loudness(path: Path) -> dict:
         return {}
 
 
-def enhance_voice(src: Path, dst: Path, settings: dict, progress=None, duration: float = 0.0,
-                  deepfilter: str | None = None) -> Path:
-    """Denoise + EQ + loudness normalize a voice track (wav in, wav out, 48 kHz)."""
-    work = src
-    mode = settings.get("denoise", "auto")
-    if mode in ("deepfilter", "auto") and deepfilter:
-        try:
-            out_dir = dst.parent / "df_out"
-            out_dir.mkdir(exist_ok=True)
-            tmp48 = dst.parent / "df_in.wav"
-            run_ffmpeg(["-i", str(work), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(tmp48)])
-            if progress:
-                progress.update(0.1, "حذف نویز هوشمند")
-            proc = subprocess.run([deepfilter, "-o", str(out_dir), str(tmp48)], capture_output=True, text=True, **popen_kwargs())
-            cand = out_dir / tmp48.name
-            if proc.returncode == 0 and cand.exists():
-                work = cand
-                mode = "done"
-            else:
-                log.warning("deep-filter failed: %s", proc.stderr[-500:])
-        except Exception as e:  # noqa: BLE001
-            log.warning("deep-filter error: %s", e)
-    filters = ["highpass=f=70", "lowpass=f=16000"]
-    if mode in ("ffmpeg", "auto"):
-        filters.append("afftdn=nf=-25:tn=1")
-    filters.append("acompressor=threshold=-20dB:ratio=2.5:attack=8:release=120:makeup=2")
+# ---------------------------------------------------------------- voice chain
+# highpass -> afftdn -> acompressor -> loudnorm (2-pass) -> alimiter
+
+DENOISE = {"off": None, "light": -20, "normal": -25, "strong": -32}
+
+
+def voice_filters(settings: dict) -> list[str]:
+    f = [f"highpass=f={int(settings.get('highpass_hz', 80))}"]
+    nf = DENOISE.get(str(settings.get("denoise", "normal")), -25)
+    if nf is not None:
+        f.append(f"afftdn=nf={nf}:tn=1")
+    f.append("acompressor=threshold=-20dB:ratio=3:attack=10:release=150:makeup=2")
+    return f
+
+
+def enhance_voice(src: Path, dst: Path, settings: dict, progress=None, duration: float = 0.0) -> Path:
+    """Clean a voice track and normalise it to the target loudness (wav in, 48 kHz wav out)."""
+    target = float(settings.get("target_lufs", -14))
+    tmp = dst.parent / "pre_loud.wav"
+    run_ffmpeg(["-i", str(src), "-af", ",".join(voice_filters(settings)), "-ar", "48000", "-c:a", "pcm_s16le", str(tmp)],
+               progress.sub(0.0, 0.5) if progress else None, duration, "بهبود صدا")
+    chain = []
     if settings.get("loudnorm", True):
-        target = float(settings.get("target_lufs", -14))
-        tmp = dst.parent / "pre_loud.wav"
-        run_ffmpeg(["-i", str(work), "-af", ",".join(filters), "-ar", "48000", "-c:a", "pcm_s16le", str(tmp)],
-                   progress.sub(0.2, 0.6) if progress else None, duration, "بهبود صدا")
         m = measure_loudness(tmp)
         if m.get("input_i") and m["input_i"] not in ("-inf", "inf"):
-            ln = (f"loudnorm=I={target}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
-                  f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m.get('target_offset', 0)}:linear=true")
+            chain.append(f"loudnorm=I={target}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+                         f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m.get('target_offset', 0)}:linear=true")
         else:
-            ln = f"loudnorm=I={target}:TP=-1.5:LRA=11"
-        run_ffmpeg(["-i", str(tmp), "-af", ln, "-ar", "48000", "-c:a", "pcm_s16le", str(dst)],
-                   progress.sub(0.6, 1.0) if progress else None, duration, "یکسان‌سازی بلندی صدا")
-        tmp.unlink(missing_ok=True)
-    else:
-        run_ffmpeg(["-i", str(work), "-af", ",".join(filters), "-ar", "48000", "-c:a", "pcm_s16le", str(dst)],
-                   progress, duration, "بهبود صدا")
+            chain.append(f"loudnorm=I={target}:TP=-1.5:LRA=11")
+    chain.append("alimiter=limit=0.89:level=disabled")
+    run_ffmpeg(["-i", str(tmp), "-af", ",".join(chain), "-ar", "48000", "-c:a", "pcm_s16le", str(dst)],
+               progress.sub(0.5, 1.0) if progress else None, duration, "یکسان‌سازی بلندی صدا")
+    tmp.unlink(missing_ok=True)
     return dst
 
 
-def mix_music(voice: Path, music: Path, dst: Path, volume_db: float = -26, duck: bool = True,
-              progress=None, duration: float = 0.0) -> Path:
-    """Loop music under voice, keep it very low and duck it while speaking."""
-    vol = f"volume={volume_db}dB"
-    fade_out = max(0.0, duration - 3)
-    if duck:
-        graph = (f"[1:a]aloop=loop=-1:size=2e9,atrim=0:{duration:.3f},{vol},afade=t=in:d=2,afade=t=out:st={fade_out:.3f}:d=3[m];"
-                 f"[0:a]asplit=2[v][sc];[m][sc]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400[md];"
-                 f"[v][md]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]")
-    else:
-        graph = (f"[1:a]aloop=loop=-1:size=2e9,atrim=0:{duration:.3f},{vol},afade=t=in:d=2,afade=t=out:st={fade_out:.3f}:d=3[m];"
-                 f"[0:a][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]")
-    run_ffmpeg(["-i", str(voice), "-i", str(music), "-filter_complex", graph, "-map", "[out]", "-ar", "48000",
-                "-c:a", "pcm_s16le", str(dst)], progress, duration, "میکس موسیقی")
+def final_mix(voice: Path, dst: Path, duration: float, music: str | None = None, music_gap_lu: float = 24.0,
+              voice_lufs: float = -14.0, sfx: list[tuple[str, float, float]] | None = None, progress=None) -> Path:
+    """Voice + very low looped music (gap_lu below voice) + positioned SFX (adelay) -> amix -> alimiter."""
+    inputs = ["-i", str(voice)]
+    chains, labels = [], ["[0:a]"]
+    n = 1
+    if music and Path(music).exists():
+        mi = ebur128(music, 0, 120).get("I")
+        gain = (voice_lufs - music_gap_lu) - (mi if mi is not None else -16.0)
+        fade_out = max(0.0, duration - 3)
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+        chains.append(f"[{n}:a]aresample=48000,atrim=0:{duration:.3f},volume={gain:.2f}dB,afade=t=in:d=1.5,"
+                      f"afade=t=out:st={fade_out:.3f}:d=3[m{n}]")
+        labels.append(f"[m{n}]")
+        n += 1
+    for path, at, vol_db in sfx or []:
+        if not Path(path).exists():
+            continue
+        inputs += ["-i", str(path)]
+        ms = int(max(0, at) * 1000)
+        chains.append(f"[{n}:a]aresample=48000,volume={vol_db:.1f}dB,adelay={ms}|{ms},apad[s{n}]")
+        labels.append(f"[s{n}]")
+        n += 1
+    if len(labels) == 1:
+        run_ffmpeg(["-i", str(voice), "-af", "alimiter=limit=0.89:level=disabled", "-c:a", "pcm_s16le", str(dst)])
+        return dst
+    graph = ";".join(chains + ["".join(labels) + f"amix=inputs={len(labels)}:duration=first:normalize=0,"
+                                                  f"alimiter=limit=0.89:level=disabled[out]"])
+    run_ffmpeg(inputs + ["-filter_complex", graph, "-map", "[out]", "-ar", "48000", "-c:a", "pcm_s16le",
+                         "-t", f"{duration:.3f}", str(dst)], progress, duration, "میکس صدا و موسیقی")
     return dst
+
+
+def synth_bell(path: Path, sr: int = 48000) -> Path:
+    """A soft notification 'ding' used when the user has not provided a bell sound."""
+    t = np.arange(int(sr * 1.6)) / sr
+    env = np.exp(-t * 3.2) * np.minimum(1, t / 0.004)
+    x = sum(a * np.sin(2 * np.pi * f * t) for f, a in ((1318.5, 0.6), (2637, 0.25), (3951, 0.12), (1760, 0.18)))
+    sf.write(str(path), (x * env * 0.5).astype(np.float32), sr)
+    return path
 
 
 def assemble(src_wav: Path, ranges: list[tuple[float, float]], dst: Path, time_map=None, fade_ms: float = 6.0,

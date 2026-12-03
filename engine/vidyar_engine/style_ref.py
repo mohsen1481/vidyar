@@ -159,7 +159,7 @@ def analyze(source: str, job, name: str = "", use_ai: bool = True) -> dict:
     description = ""
     if use_ai:
         try:
-            llm = LLM(vision=True)
+            llm = LLM()
             frames = graphics.sample_frames(str(path), [dur * (i + 0.5) / 6 for i in range(6)], 512)
             import cv2
             imgs = [cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 65])[1].tobytes() for f in frames if f is not None]
@@ -169,7 +169,7 @@ def analyze(source: str, job, name: str = "", use_ai: bool = True) -> dict:
                 "editing style and map it to parameters. JSON: {\"description_fa\":\"2-3 sentences in Persian\","
                 "\"zoom_per_min\":0-6,\"zoom_scale\":1.2-2.2,\"subtitles\":true|false,\"karaoke\":true|false,"
                 "\"subtitle_position\":\"bottom|middle\",\"text_overlays_per_min\":0-4,\"face_cam\":\"none|pip|full|split\","
-                "\"pace\":\"calm|normal|fast\",\"music\":true|false}", images=imgs if llm.meta.get("vision") else None, max_tokens=800)
+                "\"pace\":\"calm|normal|fast\",\"music\":true|false}", images=imgs if llm.caps.get("vision") else None, max_tokens=800)
             description = res.get("description_fa", "")
             for k in ("zoom_per_min", "zoom_scale", "subtitles", "karaoke", "subtitle_position", "text_overlays_per_min",
                       "face_cam", "pace", "music"):

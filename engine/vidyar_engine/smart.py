@@ -106,7 +106,7 @@ def detect_script_reading(p: dict, job, ref_time: float | None = None, use_ai: b
         big = [c for c in np.argsort(-counts) if counts[c] * step >= 8][:12]
         chosen = set()
         if use_ai and big:
-            llm = LLM(vision=True)
+            llm = LLM()
             imgs, idx = [], []
             for c in big:
                 i = int(np.where(labels == c)[0][len(np.where(labels == c)[0]) // 2])
@@ -240,8 +240,8 @@ def ai_edit_plan(p: dict, job, instructions: str = "", use_vision: bool = True, 
             f"Style template: {json.dumps(style.get('params', {}), ensure_ascii=False)}\n"
             f"User instructions: {instructions or '-'}\n\nTranscript:\n{transcript}")
     images = None
-    llm = LLM(vision=use_vision)
-    if use_vision and llm.meta.get("vision"):
+    llm = LLM()
+    if use_vision and llm.caps.get("vision"):
         m = project.master(p)
         k = min(8, max(3, int(tm.duration // 60)))
         outs = [tm.duration * (i + 0.5) / k for i in range(k)]

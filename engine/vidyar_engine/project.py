@@ -36,16 +36,17 @@ def new_project(name: str, sources: list[dict], assets: list[dict] | None = None
         "transcript": None,              # {language, words[], engine}
         "speech": [],                    # VAD regions (master time)
         "cuts": {"settings": dict(s["cut"]), "removals": [], "done": False},
-        "layout": {"mode": "pip", "pip": {"corner": "bottom-right", "size": 0.24, "shape": "rounded", "margin": 0.025},
+        "layout": {"mode": "pip", "pip": {"corner": "bottom-right", "size": 0.2, "shape": "portrait", "margin": 0.025},
                    "face_ranges": [], "screen_ranges": []},
         "zooms": [],                     # [{id, s, e, x, y, z, source}]  x,y = normalized center
         "overlays": [],                  # [{id, type: text|image|video|lower_third, s, e, ...}]
         "subtitles": {"enabled": False, "burn": True, "cues": [], "language": "fa", "style": dict(s["subtitle_style"]),
                       "translations": {}},
-        "music": {"asset": "", "volume_db": s["audio"]["music_volume_db"], "duck": s["audio"]["duck"]},
-        "audio": dict(s["audio"]),
-        "brand": {"use_intro": s["brand"]["use_intro"], "use_outro": s["brand"]["use_outro"],
+        "music": {"enabled": True, "asset": ""},
+        "audio": {k: s["audio"][k] for k in ("denoise", "loudnorm", "target_lufs", "music_gap_lu")},
+        "brand": {"use_intro": s["brand"]["use_intro"], "outro": s["brand"]["outro"],
                   "watermark": s["brand"]["watermark"], "bg": s["brand"]["colors"]["bg"]},
+        "qc": None,                      # last quality-check report
         "export": dict(s["export"]),
         "reels": {"candidates": [], "settings": dict(s["reels"]), "topic": ""},
         "style_template": None,

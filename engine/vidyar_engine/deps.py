@@ -170,9 +170,6 @@ def tool_path(tool_id: str) -> str | None:
     if tool_id == "yt-dlp":
         p = deps_dir() / "yt-dlp" / ("yt-dlp.exe" if IS_WIN else "yt-dlp")
         return str(p) if p.exists() else shutil.which("yt-dlp")
-    if tool_id == "deepfilter":
-        p = deps_dir() / "deepfilter" / ("deep-filter.exe" if IS_WIN else "deep-filter")
-        return str(p) if p.exists() else shutil.which("deep-filter")
     if tool_id == "cuda-libs":
         return str(cuda_libs_dir()) if cuda_libs_installed() else None
     if tool_id == "ollama":
@@ -233,6 +230,7 @@ def list_all() -> dict:
         item["installed"] = whisper_installed(m["id"])
         item["rating"] = hardware.rate(m["req"], info)
         item["recommended"] = m["id"] == rec
+        item["accurate"] = m["id"] == catalog.accurate_whisper(info)
         whisper.append(item)
     ol = ollama_status()
     installed_names = {m["name"] for m in ol["models"]}
@@ -242,7 +240,11 @@ def list_all() -> dict:
         item["installed"] = m["id"] in installed_names or (m["id"] + ":latest") in installed_names
         item["rating"] = hardware.rate(m["req"], info)
         llms.append(item)
-    return {"hardware": info, "tools": tools, "whisper": whisper, "ollama": {"status": ol, "models": llms},
+    from . import textrender
+    ts = textrender.status()
+    return {"hardware": info, "tools": tools, "whisper": whisper, "text_engine": ts,
+            "accurate_whisper": catalog.accurate_whisper(info),
+            "ready": bool(tool_path("ffmpeg")) and any(w["installed"] for w in whisper), "ollama": {"status": ol, "models": llms},
             "lmstudio": lmstudio_status(), "models_dir": str(models_dir()), "deps_dir": str(deps_dir()),
             "recommended_whisper": rec}
 
@@ -267,12 +269,6 @@ def install(item_id: str, job: Job) -> dict:
     if item_id == "yt-dlp":
         d = deps_dir() / "yt-dlp"
         f = download(src["url"], d / src["filename"], job, "yt-dlp")
-        _make_exec(f)
-        return {"path": str(f)}
-    if item_id == "deepfilter":
-        url, size, name = github_asset(src["repo"], src["pattern"])
-        d = deps_dir() / "deepfilter"
-        f = download(url, d / ("deep-filter.exe" if IS_WIN else "deep-filter"), job, "DeepFilterNet", size)
         _make_exec(f)
         return {"path": str(f)}
     if item_id == "cuda-libs":
@@ -389,7 +385,7 @@ def uninstall(item_id: str) -> dict:
         requests.delete(ollama_base() + "/api/delete", json={"name": item_id.split(":", 1)[1]}, timeout=30)
     elif item_id == "cuda-libs":
         shutil.rmtree(cuda_libs_dir(), ignore_errors=True)
-    elif item_id in ("ffmpeg", "yt-dlp", "deepfilter"):
+    elif item_id in ("ffmpeg", "yt-dlp"):
         shutil.rmtree(deps_dir() / item_id, ignore_errors=True)
         reset_cache()
     return {"ok": True}

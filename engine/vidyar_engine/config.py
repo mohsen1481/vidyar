@@ -53,19 +53,22 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "local_only": False,          # privacy mode: never call online APIs
     "transcription": {
         "engine": "local",        # local | api
-        "local_model": "",        # whisper model id, empty = recommended
+        "local_model": "whisper-small",
         "api_provider": "openai", # openai | groq | elevenlabs | deepgram | assemblyai
         "api_model": "",
         "language": "fa",         # fa | en | auto | ...
         "vocabulary": "",         # comma separated terms to help recognition
         "device": "auto",         # auto | cuda | cpu
     },
+    # ONE place for AI: used by smart edit, subtitle fixing/translation, reels picking, script detection,
+    # reference-style analysis and the quality check (listening to cuts / watching frames).
     "llm": {
-        "provider": "ollama",     # openai | anthropic | gemini | openrouter | groq | ollama | lmstudio | custom
+        "provider": "gemini",     # gemini | openai | anthropic | openrouter | groq | ollama | lmstudio | custom
         "model": "",
-        "vision_model": "",
-        "base_url": "",           # only for custom
+        "base_url": "",           # only for custom (any OpenAI-compatible server)
         "temperature": 0.3,
+        "audio": "auto",          # auto | yes | no  (can the model listen to audio?)
+        "vision": "auto",         # auto | yes | no
     },
     "cut": {
         "silence_min": 0.55,
@@ -79,11 +82,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "aggressiveness": "normal",   # gentle | normal | tight
     },
     "audio": {
-        "denoise": "auto",        # off | ffmpeg | deepfilter | auto
+        "source": "auto",         # auto | screen | face
+        "highpass_hz": 80,
+        "denoise": "normal",      # off | light | normal | strong  (afftdn)
         "loudnorm": True,
         "target_lufs": -14.0,
-        "music_volume_db": -26.0,
-        "duck": True,
+        "music_gap_lu": 24.0,     # music sits this many LU under the voice (~ -38 LUFS)
     },
     "export": {
         "resolution": 1080,
@@ -92,8 +96,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "quality": "high",        # normal | high
         "output_dir": "",
     },
+    "qc": {
+        "enabled": True,          # check the final video after rendering
+        "auto_fix": True,         # fix clipped words / leftover retakes and render again
+        "use_ai": True,           # also let the AI listen to the cuts and look at frames when it can
+    },
     "subtitle_style": {
         "font": "Vazirmatn",
+        "weight": "Black",
         "size": 58,
         "color": "#FFFFFF",
         "highlight": "#FFD400",
@@ -115,19 +125,25 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "logo_opacity": 0.85,
         "watermark": False,
         "intro": "",
-        "outro": "",
         "use_intro": False,
-        "use_outro": False,
+        "music": "",              # background music file
+        "bell_sound": "",         # sound played when the bell is clicked in the outro
+        "like_icon": "",
+        "bell_icon": "",
+        "cursor_icon": "",
+        "subscribe_text": "",
+        "outro": True,            # animated Like / Subscribe / Bell outro on the presenter
+        "outro_seconds": 6.0,
         "colors": {"bg": "#24103F", "primary": "#FFD400", "accent": "#E53935", "text": "#FFFFFF"},
-        "title_font": "Lalezar",
-        "body_font": "Vazirmatn",
-        "music": "",
+        "title_font": "Vazirmatn",
+        "title_weight": "Black",
     },
     "reels": {
         "max_seconds": 58,
         "min_seconds": 30,
         "layout": "split",        # split | crop | blur
-        "subtitle_font": "Lalezar",
+        "subtitle_font": "Vazirmatn",
+        "subtitle_weight": "Black",
         "subtitle_size": 74,
         "count": 3,
         "hook_first": True,

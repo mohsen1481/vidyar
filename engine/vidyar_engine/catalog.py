@@ -11,7 +11,7 @@ WHISPER_MODELS = [
      "desc": "سریع، دقت کم"},
     {"id": "whisper-small", "repo": "Systran/faster-whisper-small", "name": "Whisper Small", "size_mb": 484,
      "quality": 2, "speed": 4, "req": {"vram_gb": 2, "ram_gb": 4, "gpu_preferred": False},
-     "desc": "تعادل خوب برای سیستم‌های ضعیف؛ فارسی متوسط"},
+     "desc": "پیش‌فرض ویدیار: زمان دقیق هر کلمه برای کات، روی همه سیستم‌ها اجرا می‌شود"},
     {"id": "whisper-medium", "repo": "Systran/faster-whisper-medium", "name": "Whisper Medium", "size_mb": 1530,
      "quality": 3, "speed": 3, "req": {"vram_gb": 4, "ram_gb": 8, "gpu_preferred": True},
      "desc": "حداقلِ پیشنهادی برای فارسی"},
@@ -46,14 +46,6 @@ TOOLS = [
          "win": {"type": "url", "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe", "archive": None, "filename": "yt-dlp.exe"},
          "mac": {"type": "url", "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos", "archive": None, "filename": "yt-dlp"},
          "linux": {"type": "url", "url": "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux", "archive": None, "filename": "yt-dlp"},
-     }},
-    {"id": "deepfilter", "name": "DeepFilterNet (حذف نویز هوشمند)", "kind": "tool", "category": "audio", "required": False,
-     "size_mb": 30, "license": "MIT/Apache-2.0", "commercial": True,
-     "desc": "حذف نویز با هوش مصنوعی، کیفیت بسیار بهتر از فیلتر معمولی؛ روی CPU هم سریع است",
-     "sources": {
-         "win": _gh("Rikorose/DeepFilterNet", r"deep-filter-.*x86_64-pc-windows-msvc\.exe$"),
-         "mac": _gh("Rikorose/DeepFilterNet", r"deep-filter-.*(aarch64|x86_64)-apple-darwin$"),
-         "linux": _gh("Rikorose/DeepFilterNet", r"deep-filter-.*x86_64-unknown-linux-musl$"),
      }},
     {"id": "cuda-libs", "name": "کتابخانه‌های CUDA (شتاب کارت گرافیک)", "kind": "tool", "category": "gpu", "required": False,
      "size_mb": 1150, "license": "NVIDIA EULA", "commercial": True, "nvidia_only": True,
@@ -91,23 +83,24 @@ for m in OLLAMA_MODELS:
     m.update({"kind": "ollama", "category": "llm", "license": "see model card", "commercial": True})
 
 LLM_PROVIDERS = {
+    "gemini": {"name": "Google Gemini (پیشنهادی: متن + تصویر + صدا)", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+               "key": "gemini", "compat": "openai", "suggested": ["gemini-2.5-flash", "gemini-2.5-pro"], "vision": True, "audio": True,
+               "online": True, "key_url": "https://aistudio.google.com/apikey"},
     "openai": {"name": "OpenAI (GPT)", "base_url": "https://api.openai.com/v1", "key": "openai", "compat": "openai",
-               "suggested": ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini"], "vision": True, "online": True},
+               "suggested": ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-audio-preview"], "vision": True, "audio": "model", "online": True, "key_url": "https://platform.openai.com/api-keys"},
     "anthropic": {"name": "Anthropic (Claude)", "base_url": "https://api.anthropic.com/v1", "key": "anthropic", "compat": "anthropic",
-                  "suggested": ["claude-sonnet-4-5", "claude-haiku-4-5"], "vision": True, "online": True},
-    "gemini": {"name": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "key": "gemini",
-               "compat": "openai", "suggested": ["gemini-2.5-flash", "gemini-2.5-pro"], "vision": True, "online": True},
+                  "suggested": ["claude-sonnet-4-5", "claude-haiku-4-5"], "vision": True, "audio": False, "online": True, "key_url": "https://console.anthropic.com/settings/keys"},
     "openrouter": {"name": "OpenRouter (همه مدل‌ها)", "base_url": "https://openrouter.ai/api/v1", "key": "openrouter",
                    "compat": "openai", "suggested": ["openai/gpt-4.1-mini", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-flash"],
-                   "vision": True, "online": True},
+                   "vision": True, "audio": "model", "online": True, "key_url": "https://openrouter.ai/keys"},
     "groq": {"name": "Groq", "base_url": "https://api.groq.com/openai/v1", "key": "groq", "compat": "openai",
-             "suggested": ["llama-3.3-70b-versatile"], "vision": False, "online": True},
+             "suggested": ["llama-3.3-70b-versatile"], "vision": False, "audio": False, "online": True, "key_url": "https://console.groq.com/keys"},
     "ollama": {"name": "Ollama (لوکال)", "base_url": "http://127.0.0.1:11434/v1", "key": None, "compat": "openai",
-               "suggested": ["qwen2.5:7b", "gemma3:12b"], "vision": True, "online": False},
+               "suggested": ["gemma3:12b", "qwen2.5:7b"], "vision": True, "audio": False, "online": False},
     "lmstudio": {"name": "LM Studio (لوکال)", "base_url": "http://127.0.0.1:1234/v1", "key": None, "compat": "openai",
-                 "suggested": [], "vision": True, "online": False},
+                 "suggested": [], "vision": True, "audio": "model", "online": False},
     "custom": {"name": "سرویس سفارشی (سازگار با OpenAI)", "base_url": "", "key": "custom_llm", "compat": "openai",
-               "suggested": [], "vision": True, "online": True},
+               "suggested": [], "vision": True, "audio": "model", "online": True},
 }
 
 STT_PROVIDERS = {
@@ -120,15 +113,12 @@ STT_PROVIDERS = {
 
 
 def recommended_whisper(info: dict) -> str:
-    vram = info.get("vram_gb", 0)
-    if info.get("cuda"):
-        if vram >= 8:
-            return "whisper-large-v3-turbo"
-        if vram >= 4:
-            return "whisper-medium"
-        return "whisper-small"
-    if info.get("apple_silicon"):
-        return "whisper-large-v3-turbo" if info.get("ram_gb", 0) >= 16 else "whisper-small"
-    if info.get("ram_gb", 0) >= 16 and info.get("threads", 4) >= 12:
-        return "whisper-small"
+    """faster-whisper small is the default: accurate word timings for Persian at a size every machine can run.
+    Larger models stay available as an optional upgrade."""
     return "whisper-small"
+
+
+def accurate_whisper(info: dict) -> str | None:
+    if (info.get("cuda") and info.get("vram_gb", 0) >= 6) or (info.get("apple_silicon") and info.get("ram_gb", 0) >= 16):
+        return "whisper-large-v3-turbo"
+    return None

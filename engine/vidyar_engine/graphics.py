@@ -163,3 +163,99 @@ def face_track(src: str, start: float, duration: float, fps: float = 2.0, progre
             cy = cy + (y - cy) * 0.3
         out.append((t, cx, cy))
     return out
+
+
+# ---------------------------------------------------------------- face tracking for moving crops
+
+def track_source(src: str, duration: float, cache: Path, progress=None, fps: float = 2.0) -> list[list[float]]:
+    """Track the main face over the whole source: [[t, cx, cy, h], ...] (normalized), cached as JSON."""
+    import json
+    if cache.exists():
+        try:
+            return json.loads(cache.read_text("utf-8"))
+        except Exception:
+            pass
+    det = FaceDetector()
+    w, h = 384, 216
+    pts: list[list[float]] = []
+    last = None
+    for t, frame in stream_frames(src, fps, w, h, gray=False, progress=progress):
+        f = det.detect(frame)
+        if f:
+            cx, cy, fw, fh, _ = f[0]
+            if last is not None and len(f) > 1:  # prefer the face closest to the previous one
+                cx, cy, fw, fh, _ = min(f, key=lambda q: (q[0] - last[0]) ** 2 + (q[1] - last[1]) ** 2)
+            last = (cx, cy)
+            pts.append([round(t, 2), round(cx, 4), round(cy, 4), round(fh, 4)])
+        if progress is not None and len(pts) % 120 == 0 and duration:
+            progress.update(min(0.99, t / duration), "دنبال کردن صورت گوینده")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(pts), "utf-8")
+    return pts
+
+
+def _interp(track: list[list[float]], t: float) -> tuple[float, float, float] | None:
+    if not track:
+        return None
+    import bisect
+    ts = [p[0] for p in track]
+    i = bisect.bisect_left(ts, t)
+    if i <= 0:
+        return tuple(track[0][1:4])  # type: ignore[return-value]
+    if i >= len(track):
+        return tuple(track[-1][1:4])  # type: ignore[return-value]
+    a, b = track[i - 1], track[i]
+    if b[0] - a[0] > 4:  # gap without a face: hold nearest
+        return tuple((a if t - a[0] < b[0] - t else b)[1:4])  # type: ignore[return-value]
+    u = (t - a[0]) / max(1e-6, b[0] - a[0])
+    return tuple(a[k] + (b[k] - a[k]) * u for k in (1, 2, 3))  # type: ignore[return-value]
+
+
+def crop_plan(track: list[list[float]], keep: list[tuple[float, float]], to_src, sw: int, sh: int, tw: int, th: int,
+              face_y: float = 0.40, rate: float = 5.0, smooth: float = 0.18, deadzone: float = 0.035) -> dict:
+    """Plan a crop window (tw x th inside the scaled sw x sh face video) that follows the face.
+
+    keep: kept master ranges; to_src: master time -> source time. Returns {static: (x, y)} when the face
+    barely moves, otherwise {cmds: [(out_t, x, y)], start: (x, y)}.
+    """
+    samples = []
+    out_t = 0.0
+    for a, b in keep:
+        t = a
+        while t < b:
+            p = _interp(track, to_src(t))
+            if p:
+                samples.append((out_t + (t - a), p[0], p[1], p[2]))
+            t += 1.0 / rate
+        out_t += b - a
+
+    def clamp_xy(cx: float, cy: float) -> tuple[int, int]:
+        x = min(max(0.0, cx * sw - tw / 2), sw - tw)
+        y = min(max(0.0, cy * sh - th * face_y), sh - th)
+        return int(x) // 2 * 2, int(y) // 2 * 2
+
+    if not samples:
+        return {"static": clamp_xy(0.5, 0.42)}
+    xs = np.array([s[1] for s in samples])
+    ys = np.array([s[2] for s in samples])
+    if xs.std() < 0.02 and ys.std() < 0.02:
+        return {"static": clamp_xy(float(np.median(xs)), float(np.median(ys)))}
+    cmds = []
+    cx, cy = float(samples[0][1]), float(samples[0][2])
+    last = None
+    for t, x, y, _h in samples:
+        if abs(x - cx) > deadzone:
+            cx += (x - cx) * smooth
+        if abs(y - cy) > deadzone:
+            cy += (y - cy) * smooth
+        xy = clamp_xy(cx, cy)
+        if xy != last:
+            cmds.append((round(t, 3), xy[0], xy[1]))
+            last = xy
+    return {"cmds": cmds, "start": cmds[0][1:] if cmds else clamp_xy(cx, cy)}
+
+
+def write_sendcmd(plan: dict, name: str, path: Path) -> Path:
+    lines = [f"{t:.3f} [enter] crop@{name} x {x}, [enter] crop@{name} y {y};" for t, x, y in plan.get("cmds", [])]
+    path.write_text("\n".join(lines) + "\n", "utf-8")
+    return path

@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import (GITHUB_REPO, __version__, catalog, config, deps, features, hardware, llm, nle_export, pipeline, project,
-               reels, render, secrets_store, smart, style_ref, subtitles, transcribe)
+               qc, reels, render, secrets_store, smart, style_ref, subtitles, textrender, transcribe)
 from .cutter import TimeMap
 from .ffmpeg_utils import ffmpeg_info, popen_kwargs, reset_cache, thumbnail
 from .jobs import MANAGER, UserError
@@ -147,6 +147,23 @@ def llm_models(provider: str):
 @app.post("/llm/test")
 def llm_test(body: dict = Body(...)):
     return llm.test(body.get("provider"), body.get("model"))
+
+
+@app.get("/ai/status")
+def ai_status():
+    return llm.configured()
+
+
+@app.get("/textengine")
+def text_engine():
+    return textrender.status()
+
+
+@app.get("/brand/status")
+def brand_status():
+    b = config.load_settings()["brand"]
+    keys = ["logo", "intro", "music", "bell_sound", "like_icon", "bell_icon", "cursor_icon"]
+    return {k: {"path": b.get(k, ""), "ok": bool(b.get(k)) and Path(b.get(k, "")).exists()} for k in keys}
 
 
 @app.get("/features")
@@ -373,6 +390,35 @@ def do_render(pid: str, body: dict = Body(default={})):
             project.update(pid, lambda q: q.setdefault("renders", []).append(res))
         return res
     return _pjob(pid, "render", "پیش‌نمایش سریع" if preview else "خروجی نهایی", run)
+
+
+@app.post("/projects/{pid}/finalize")
+def finalize(pid: str, body: dict = Body(default={})):
+    return _pjob(pid, "render", "خروجی نهایی + بررسی کیفیت",
+                 lambda p, j: qc.finalize(p, j, body.get("use_ai"), body.get("auto_fix")))
+
+
+@app.post("/projects/{pid}/qc")
+def run_qc(pid: str, body: dict = Body(default={})):
+    def run(p, j):
+        rr = next((r for r in reversed(p.get("renders", [])) if not r.get("preview") and Path(r["path"]).exists()), None)
+        if not rr:
+            raise UserError("اول یک خروجی نهایی بسازید.")
+        rep = qc.check(p, rr, j, body.get("use_ai", True))
+        project.update(pid, lambda q: q.__setitem__("qc", rep))
+        return {"score": rep["score"], "issues": len(rep["issues"])}
+    return _pjob(pid, "qc", "بررسی کیفیت", run)
+
+
+@app.post("/projects/{pid}/qc/fix")
+def fix_qc(pid: str):
+    def run(p, j):
+        if not p.get("qc"):
+            raise UserError("گزارشی برای اصلاح وجود ندارد")
+        n = qc.apply_fixes(p, p["qc"])
+        project.save(p, snapshot=True)
+        return qc.finalize(project.load(pid), j, auto_fix=False) | {"fixed": n}
+    return _pjob(pid, "render", "اصلاح و رندر دوباره", run)
 
 
 @app.post("/projects/{pid}/export-nle")

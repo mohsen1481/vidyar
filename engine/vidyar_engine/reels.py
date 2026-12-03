@@ -6,14 +6,13 @@ import re
 import uuid
 from pathlib import Path
 
-from . import config, cutter, graphics, project, render
-from .audio import assemble, enhance_voice
-from .config import fonts_dir
-from .ffmpeg_utils import ass_path_escape, encoder_args, extract_audio, run_ffmpeg, working_encoder
+from . import config, cutter, graphics, project, render, textrender
+from .audio import assemble, enhance_voice, final_mix
+from .ffmpeg_utils import encoder_args, extract_audio, filter_script_args, run_ffmpeg, working_encoder
 from .jobs import UserError
 from .llm import LLM
 from .smart import _output_sentences
-from .subtitles import AssDoc, add_subtitles, build_cues
+from .subtitles import build_cues
 
 log = logging.getLogger("vidyar.reels")
 
@@ -147,7 +146,7 @@ def render_reel(p: dict, cand_id: str, job) -> dict:
     flat = [r for g in groups for r in g]
     total = sum(b - a for a, b in flat)
     max_s = float(rs.get("max_seconds", 58))
-    if total > max_s:  # trim at the last range boundary that fits (ends on a kept phrase)
+    if total > max_s:  # trim at the last kept phrase that fits (always ends on a complete phrase)
         acc, keep_flat = 0.0, []
         for r in flat:
             if acc + (r[1] - r[0]) > max_s:
@@ -162,7 +161,7 @@ def render_reel(p: dict, cand_id: str, job) -> dict:
     work = project.cache_dir(p["id"]) / f"reel_{cand_id}"
     work.mkdir(parents=True, exist_ok=True)
 
-    # ---- audio
+    # ---- audio (same chain as the main edit)
     src = project.source(p, p.get("audio_source")) or m
     wav = extract_audio(src["path"], project.cache_dir(p["id"]) / f"a48_{src['id']}.wav", 48000, 1,
                         progress=job.sub(0, 0.1), duration=src["probe"]["duration"])
@@ -174,49 +173,45 @@ def render_reel(p: dict, cand_id: str, job) -> dict:
         tmap = lambda t: t - a_off  # noqa: E731
     cut = work / "voice.wav"
     assemble(wav, flat, cut, tmap)
+    a = dict(s["audio"])
+    a.update(p.get("audio", {}))
     voice = work / "voice_enh.wav"
-    enhance_voice(cut, voice, p.get("audio", s["audio"]), job.sub(0.1, 0.25), total)
+    enhance_voice(cut, voice, a, job.sub(0.1, 0.2), total)
+    mixed = work / "voice_mix.wav"
+    final_mix(voice, mixed, total, render.music_path(p), float(a.get("music_gap_lu", 24)), float(a.get("target_lufs", -14)))
 
-    # ---- subtitles (directly from words, in play order)
+    # ---- subtitle words in play order
     words = (p.get("transcript") or {}).get("words", [])
     ow, off = [], 0.0
-    for a, b in flat:
+    for ra, rb in flat:
         for w in words:
             mid = (w["s"] + w["e"]) / 2
-            if a <= mid <= b:
-                ow.append({"w": w["w"], "s": off + max(0, w["s"] - a), "e": off + min(b - a, w["e"] - a)})
-        off += b - a
+            if ra <= mid <= rb:
+                ow.append({"w": w["w"], "s": off + max(0, w["s"] - ra), "e": off + min(rb - ra, w["e"] - ra)})
+        off += rb - ra
     layout = rs.get("layout", "split")
     face = project.role_source(p, "face")
     if layout == "split" and not (face and face["id"] != m["id"]):
-        layout = "crop" if (m.get("face") or {}).get("found") or m.get("role") in ("main", "face") else "blur"
-    doc = AssDoc(W, H)
-    sub_y = {"split": int(H * 0.465), "crop": int(H * 0.72), "blur": int(H * 0.76)}[layout]
-    st = dict(p["subtitles"].get("style") or s["subtitle_style"])
-    st.update({"font": rs.get("subtitle_font", "Lalezar"), "size": int(rs.get("subtitle_size", 74)), "karaoke": True,
-               "max_chars": 26, "max_lines": 2, "outline": 4, "highlight": brand["colors"].get("primary", "#FFD400")})
-    if ow:
-        add_subtitles(doc, build_cues(ow, 26, 2, 3.2), st, 1.0, pos=(W // 2, sub_y))
-    title = (cand.get("title") or p["reels"].get("topic") or "").strip()
-    pill_png = None
-    if title and layout == "split":
-        doc.style("Pill", brand.get("title_font", "Lalezar"), 64, "#1A1A1A", "#000000", 0, 0, "#00000000", False, 5, 0, 0)
-        doc.event(0, total + 1, "Pill", f"{{\\an5\\pos({W // 2},{int(H * 0.09)})}}\u200f{title}\u200f", layer=3, raw=True)
-        pw = min(int(W * 0.8), 160 + 44 * len(title))
-        pill_png = graphics.solid_pill(pw, 120, brand["colors"].get("primary", "#FFD400"), work / "pill.png")
-    ass = doc.save(work / "reel.ass")
+        layout = "crop" if m.get("role") in ("main", "face") else "blur"
+    win_bottom = int(H * 0.13) + render.even(render.even(W * 0.88) * 9 / 16)
+    face_top = H - render.even(H * 0.48)
+    sub_y = {"split": (win_bottom + face_top) // 2, "crop": int(H * 0.70), "blur": int(H * 0.76)}[layout]
+    st = dict(s["subtitle_style"])
+    st.update(p["subtitles"].get("style") or {})
+    st.update({"font": rs.get("subtitle_font", "Vazirmatn"), "weight": rs.get("subtitle_weight", "Black"),
+               "size": int(rs.get("subtitle_size", 74)), "karaoke": True, "max_lines": 2, "outline": 4,
+               "highlight": brand["colors"].get("primary", "#FFD400")})
 
-    # ---- video graph
     g = render.Graph()
     bg = (brand["colors"].get("bg") or "#24103F").lstrip("#")
 
-    def piece_inputs(source: dict, tfn) -> list[str]:
+    def piece_inputs(source: dict, tfn) -> str:
         labels = []
-        for gi, grp in enumerate(groups):
+        for grp in groups:
             a0, b0 = grp[0][0], grp[-1][1]
             st_ = max(0.0, tfn(a0))
             ii = g.add_input(["-ss", f"{st_:.3f}", "-t", f"{b0 - a0 + 0.5:.3f}", "-i", source["path"]])
-            sel = "+".join(f"between(t,{a - a0:.4f},{b - a0 - 0.5 / fps:.4f})" for a, b in grp)
+            sel = "+".join(f"between(t,{x - a0:.4f},{y - a0 - 0.5 / fps:.4f})" for x, y in grp)
             lbl = g.label("pc")
             g.chain(f"[{ii}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,setsar=1[{lbl}]")
             labels.append(lbl)
@@ -226,6 +221,14 @@ def render_reel(p: dict, cand_id: str, job) -> dict:
         g.chain("".join(f"[{x}]" for x in labels) + f"concat=n={len(labels)}:v=1:a=0[{out}]")
         return out
 
+    def track_args(source: dict, tfn) -> dict:
+        try:
+            tr = graphics.track_source(source["path"], source["probe"]["duration"],
+                                       project.cache_dir(p["id"]) / f"facetrack_{source['id']}.json", job.sub(0.2, 0.3))
+        except Exception:
+            tr = []
+        return {"track": tr, "keep": flat, "to_src": tfn}
+
     scr = piece_inputs(m, lambda t: t)
     bgl = g.label("bg")
     g.chain(f"color=c=0x{bg}:s={W}x{H}:r={fps:.5f}:d={total + 1:.3f}[{bgl}]")
@@ -234,42 +237,23 @@ def render_reel(p: dict, cand_id: str, job) -> dict:
         cw = render.even(W * 0.88)
         ch = render.even(cw * 9 / 16)
         cs = g.label("cs")
-        g.chain(f"[{scr}]scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black,format=yuva420p[{cs}0]")
-        mk = g.add_input(["-i", str(graphics.rounded_mask(cw, ch, 34, work / "cmask.png"))])
-        g.chain(f"[{mk}:v]format=gray[{cs}m];[{cs}0][{cs}m]alphamerge[{cs}]")
-        out = g.label("l")
-        g.chain(f"[{base}][{cs}]overlay=(W-w)/2:{int(H * 0.13)}:shortest=1[{out}]")
-        base = out
-        fsrc = face
+        g.chain(f"[{scr}]scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:color=black[{cs}]")
+        fa = textrender.frame_assets(cw, ch, 34, work, "content", border=0)
+        base = render._framed(g, base, cs, fa, (W - cw) // 2, int(H * 0.13), None)
         ffn = project.face_time_fn(p)
-        fl = piece_inputs(fsrc, ffn)
+        fl = piece_inputs(face, ffn)
         fh = render.even(H * 0.48)
-        fc = fsrc.get("face") or graphics.face_center(fsrc["path"], fsrc["probe"]["duration"], 8)
-        fw0, fh0 = fsrc["probe"].get("width", 1920), fsrc["probe"].get("height", 1080)
-        sc = max(W / fw0, fh / fh0)
-        sw, sh = render.even(fw0 * sc), render.even(fh0 * sc)
-        cx = int(min(max(0, fc["cx"] * sw - W / 2), sw - W))
-        cy = int(min(max(0, fc["cy"] * sh - fh / 2.6), sh - fh))
+        crop = render.face_crop(g, fl, face, W, fh, track_args(face, ffn), work, "rface")
         fm = g.add_input(["-i", str(graphics.rounded_mask(W, fh, 0, work / "fmask.png", feather_top=int(fh * 0.16)))])
         fl2 = g.label("fl")
-        g.chain(f"[{fl}]scale={sw}:{sh},crop={W}:{fh}:{cx}:{cy},format=yuva420p[{fl2}0];[{fm}:v]format=gray[{fl2}m];"
-                f"[{fl2}0][{fl2}m]alphamerge[{fl2}]")
+        g.chain(f"[{crop}]format=yuva420p[{fl2}0];[{fm}:v]format=gray[{fl2}m];[{fl2}0][{fl2}m]alphamerge[{fl2}]")
         out = g.label("l")
         g.chain(f"[{base}][{fl2}]overlay=0:{H - fh}:eof_action=pass[{out}]")
         base = out
-        if pill_png:
-            pi = g.add_input(["-i", str(pill_png)])
-            out = g.label("l")
-            g.chain(f"[{base}][{pi}:v]overlay=(W-w)/2:{int(H * 0.09)}-h/2[{out}]")
-            base = out
     elif layout == "crop":
-        fc = m.get("face") or graphics.face_center(m["path"], info["duration"], 8)
-        fw0, fh0 = info.get("width", 1920), info.get("height", 1080)
-        sc = max(W / fw0, H / fh0)
-        sw, sh = render.even(fw0 * sc), render.even(fh0 * sc)
-        cx = int(min(max(0, fc["cx"] * sw - W / 2), sw - W))
+        crop = render.face_crop(g, scr, m, W, H, track_args(m, lambda t: t), work, "rcrop")
         out = g.label("l")
-        g.chain(f"[{scr}]scale={sw}:{sh},crop={W}:{H}:{cx}:0[{out}]")
+        g.chain(f"[{base}][{crop}]overlay=0:0:eof_action=pass[{out}]")
         base = out
     else:  # blur
         a_, b_ = g.label("ba"), g.label("bb")
@@ -281,30 +265,45 @@ def render_reel(p: dict, cand_id: str, job) -> dict:
         out = g.label("l")
         g.chain(f"[{bl}][{fg}]overlay=0:(H-h)/2-{int(H * 0.06)}[{out}]")
         base = out
-    out = g.label("sub")
-    g.chain(f"[{base}]ass=filename='{ass_path_escape(ass)}':fontsdir='{ass_path_escape(fonts_dir())}',format=yuv420p,"
-            f"trim=duration={total:.4f}[{out}]")
-    ai = g.add_input(["-i", str(voice)])
+    title = (cand.get("title") or p["reels"].get("topic") or "").strip()
+    if title:
+        pill = textrender.pill(title, bg=brand["colors"].get("primary", "#FFD400"), color="#1A1033",
+                               family=brand.get("title_font", "Vazirmatn"), weight=brand.get("title_weight", "Black"), size=60)
+        if pill.width > W * 0.9:
+            pill = pill.resize((int(W * 0.9), int(pill.height * W * 0.9 / pill.width)))
+        pp = work / "pill.png"
+        pill.save(pp)
+        base = g.overlay_png(base, pp, f"(W-w)/2", f"{int(H * 0.075)}-h/2")
+    if ow:
+        res = textrender.subtitle_track(build_cues(ow, 26, 2, 3.2), W, st, 1.0, work / "subs", max_width_ratio=0.84)
+        if res:
+            concat, band_h = res
+            i = g.add_input(["-f", "concat", "-safe", "0", "-i", str(concat)])
+            lbl, out = g.label("sb"), g.label("l")
+            g.chain(f"[{i}:v]fps={fps:.5f},format=rgba[{lbl}]")
+            g.chain(f"[{base}][{lbl}]overlay=0:{sub_y - band_h // 2}:format=auto:eof_action=pass[{out}]")
+            base = out
+    out = g.label("final")
+    g.chain(f"[{base}]format=yuv420p,trim=duration={total:.4f}[{out}]")
+    ai = g.add_input(["-i", str(mixed)])
     script = work / "graph.txt"
     script.write_text(g.script(), "utf-8")
     exp = p.get("export", {})
-    out_dir = Path(exp.get("output_dir") or Path(m["path"]).parent)
+    out_dir = Path(exp.get("output_dir") or config.get("export.output_dir") or Path(m["path"]).parent)
+    out_dir.mkdir(parents=True, exist_ok=True)
     safe_title = re.sub(r"[^\w\-]+", "_", cand.get("title") or cand_id)[:30]
     dst = out_dir / f"{Path(m['path']).stem}_reel_{safe_title}.mp4"
     enc = working_encoder(exp.get("encoder", "auto"))
-    from .ffmpeg_utils import filter_script_args
-    args = g.input_args() + filter_script_args(script) + ["-map", f"[{out}]", "-map", f"{ai}:a"] + encoder_args(enc, "high", fps) + [
-        "-r", f"{fps:.5f}", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", f"{total:.4f}", str(dst)]
+
+    def args_for(e):
+        return g.input_args() + filter_script_args(script) + ["-map", f"[{out}]", "-map", f"{ai}:a"] + encoder_args(e, "high", fps) + [
+            "-r", f"{fps:.5f}", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", f"{total:.4f}", str(dst)]
     try:
-        run_ffmpeg(args, job.sub(0.25, 1.0), total, "رندر ریلز")
+        run_ffmpeg(args_for(enc), job.sub(0.3, 1.0), total, "رندر ریلز")
     except RuntimeError:
         if enc == "libx264":
             raise
-        args = [a if a != enc else "libx264" for a in args]
-        args = g.input_args() + filter_script_args(script) + ["-map", f"[{out}]", "-map", f"{ai}:a"] + encoder_args("libx264", "high", fps) + [
-            "-r", f"{fps:.5f}", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-t", f"{total:.4f}", str(dst)]
-        run_ffmpeg(args, job.sub(0.25, 1.0), total, "رندر ریلز")
+        run_ffmpeg(args_for("libx264"), job.sub(0.3, 1.0), total, "رندر ریلز")
     res = {"path": str(dst), "duration": round(total, 2), "candidate": cand_id, "layout": layout}
-    cand["render"] = res
-    project.save(p)
+    project.update(p["id"], lambda q: [c.__setitem__("render", res) for c in q["reels"]["candidates"] if c["id"] == cand_id])
     return res
