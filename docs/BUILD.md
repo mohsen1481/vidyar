@@ -46,6 +46,21 @@ cd engine && python run_engine.py --port 8765 --token dev
 cd app && npm run dev          # http://127.0.0.1:5173
 ```
 
+### متن فارسی روی ویندوز در حالت توسعه
+Pillow برای نوشتن درست فارسی (Raqm) به کتابخانه FriBiDi نیاز دارد. در نصب‌کننده نهایی این فایل خودکار قرار می‌گیرد. برای اجرای توسعه روی ویندوز، `libfribidi-0.dll` را (مثلاً از MSYS2: `pacman -S mingw-w64-x86_64-fribidi`) در پوشه `engine/vidyar_engine/native/` بگذارید. وضعیت در «تنظیمات › ابزارها و مدل‌ها» نمایش داده می‌شود.
+
+## ابزارهایی که ادیت با آن‌ها انجام می‌شود
+| کار | ابزار |
+|---|---|
+| خواندن، برش، استخراج صدا، میکس، خروجی H.264/AAC، چسباندن تکه‌ها | FFmpeg / FFprobe |
+| سینک دو فایل با صدای مشترک، اصلاح دریفت، تحلیل سکوت، ترکیب تصویر | NumPy |
+| پیدا کردن و دنبال کردن صورت، زوم، کراپ، چرخش زنگوله | OpenCV (YuNet) |
+| متن فارسی (اتصال حروف و راست‌به‌چپ)، قاب‌ها و سایه‌ها | Pillow + Raqm |
+| متن گفتار با زمان دقیق هر کلمه | faster-whisper (پیش‌فرض: small) |
+| صدا | `highpass` → `afftdn` → `acompressor` → `loudnorm` (دو مرحله، ‎-14 LUFS) → `alimiter`؛ موسیقی و زنگوله با `amix` و `adelay`؛ اندازه‌گیری با `ebur128` و `astats` |
+| فونت | Vazirmatn (Black، ExtraBold، Bold، Medium)، Lalezar |
+| بررسی کیفیت | Whisper + تحلیل سیگنال (همیشه)، و اگر وصل باشد هوش مصنوعی صوتی/تصویری (Gemini یا هر API سازگار با OpenAI، یا مدل لوکال) |
+
 ## تست‌ها
 
 ```bash
@@ -100,7 +115,6 @@ cd app && node scripts/extract-i18n.mjs
 | FFmpeg | BtbN/FFmpeg-Builds (ویندوز)، evermeet.cx (مک) | GPL |
 | Whisper (faster-whisper) | HuggingFace: Systran/* و mobiuslabsgmbh/* | MIT |
 | CUDA (cuBLAS/cuDNN) | PyPI: nvidia-cublas-cu12، nvidia-cudnn-cu12 | NVIDIA EULA |
-| DeepFilterNet | GitHub Rikorose/DeepFilterNet | MIT/Apache |
 | yt-dlp | GitHub yt-dlp | Unlicense |
 | مدل‌های Ollama | ollama.com | طبق کارت هر مدل |
 
