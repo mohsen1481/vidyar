@@ -1,19 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { get } from "../../api";
 import { openPath, post, reveal } from "../../api";
 import { fmtTime, num, t } from "../../i18n";
 import { useApp } from "../../store";
-import { Btn, Card, Field, Select, Toggle } from "../../ui";
+import { Btn, Card, Field, More, Select, Toggle } from "../../ui";
 import type { TabProps } from "../Editor";
 
 export default function ReelsTab({ p, update, player, busy, flush }: TabProps) {
   const { toast } = useApp();
-  const [useAi, setUseAi] = useState(true);
+  const [aiOk, setAiOk] = useState(false);
+  useEffect(() => { get("/ai/status").then((r) => setAiOk(!!r.ok)); }, []);
   const rs = p.reels.settings;
   const set = (k: string, v: any) => update((q) => { q.reels.settings[k] = v; });
 
   async function suggest() {
     await flush();
-    post(`/projects/${p.id}/reels/suggest`, { count: rs.count || 3, use_ai: useAi }).catch((e) => toast(e.message, "err"));
+    post(`/projects/${p.id}/reels/suggest`, { count: rs.count || 3, use_ai: aiOk }).catch((e) => toast(e.message, "err"));
   }
   async function render(cid: string) {
     await flush();
@@ -24,6 +26,7 @@ export default function ReelsTab({ p, update, player, busy, flush }: TabProps) {
     <>
       <Card title={t("تبدیل به ریلز / شورت (۹:۱۶)")} help={t("بهترین بخش‌های ویدیو که با هوک قوی شروع و با جمله کامل تمام می‌شوند پیدا می‌شوند. هر پیشنهاد را پیش‌نمایش کنید و بسازید. زیرنویس کلمه‌به‌کلمه داخل محدوده امن ریلز قرار می‌گیرد.")}>
         {!p.transcript && <p className="warn">{t("اول در تب «کات‌ها» ادیت خودکار را انجام دهید.")}</p>}
+        <More title={t("تنظیمات")}>
         <div className="grid3">
           <Field label={t("تعداد پیشنهاد")}><input type="number" min={1} max={10} value={rs.count} onChange={(e) => set("count", +e.target.value)} /></Field>
           <Field label={t("حداکثر طول (ثانیه)")}><input type="number" min={15} max={180} value={rs.max_seconds} onChange={(e) => set("max_seconds", +e.target.value)} /></Field>
@@ -38,12 +41,14 @@ export default function ReelsTab({ p, update, player, busy, flush }: TabProps) {
         </Field>
         <div className="grid2">
           <Field label={t("فونت زیرنویس")}>
-            <Select value={rs.subtitle_font} onChange={(v) => set("subtitle_font", v)} options={["Lalezar", "Vazirmatn"].map((f) => ({ value: f, label: f }))} />
+            <Select value={`${rs.subtitle_font}|${rs.subtitle_weight || "Black"}`} onChange={(v) => { const [f, w] = v.split("|"); update((q) => { q.reels.settings.subtitle_font = f; q.reels.settings.subtitle_weight = w; }); }}
+              options={[{ value: "Vazirmatn|Black", label: "Vazirmatn Black" }, { value: "Vazirmatn|ExtraBold", label: "Vazirmatn ExtraBold" }, { value: "Lalezar|Regular", label: "Lalezar" }]} />
           </Field>
           <Field label={t("اندازه زیرنویس")}><input type="number" value={rs.subtitle_size} onChange={(e) => set("subtitle_size", +e.target.value)} /></Field>
         </div>
         <Toggle value={rs.hook_first} onChange={(v) => set("hook_first", v)} label={t("جذاب‌ترین جمله اول نمایش داده شود (هوک)")} />
-        <Toggle value={useAi} onChange={setUseAi} label={t("انتخاب با هوش مصنوعی (دقیق‌تر)")} />
+        </More>
+        <p className="muted small">{aiOk ? t("بهترین بخش‌ها با هوش مصنوعیِ تنظیم‌شده انتخاب می‌شوند.") : t("هوش مصنوعی تنظیم نشده؛ انتخاب با روش ساده انجام می‌شود.")}</p>
         <div className="row end"><Btn kind="primary" busy={busy} disabled={!p.transcript} onClick={suggest}>✨ {t("پیدا کردن بهترین بخش‌ها")}</Btn></div>
       </Card>
 

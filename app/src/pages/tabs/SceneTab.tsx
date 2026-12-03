@@ -1,0 +1,166 @@
+import { useState } from "react";
+import { FILTERS, pickFiles, post } from "../../api";
+import { fmtTime, t } from "../../i18n";
+import { useApp } from "../../store";
+import { Btn, Card, Field, Help, More, Segmented, Select, Toggle } from "../../ui";
+import type { TabProps } from "../Editor";
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+/** Everything visual about the scene: layout of screen + presenter, zooms, on-screen text, b-roll, outro, music. */
+export default function SceneTab({ p, update, player, time, busy, flush, reload }: TabProps) {
+  const { toast, settings, go } = useApp();
+  const [mark, setMark] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const face = p.sources.find((s) => s.role === "face" && s.id !== p.master);
+  const L = p.layout;
+  const brand = settings.brand;
+
+  async function addAssets() {
+    const paths = await pickFiles(FILTERS.media, true);
+    if (!paths.length) return;
+    await flush();
+    await post(`/projects/${p.id}/assets`, { paths });
+    reload();
+  }
+
+  return (
+    <>
+      {face && (
+        <Card title={t("چیدمان صفحه و گوینده")} help={t("صورت گوینده با OpenCV دنبال می‌شود تا همیشه وسط قاب و کامل داخل آن بماند.")}>
+          <Segmented value={L.mode} onChange={(v) => update((q) => { q.layout.mode = v; })} options={[
+            { value: "pip", label: t("گوینده در گوشه") }, { value: "side", label: t("کنار هم") }, { value: "screen", label: t("فقط صفحه") }, { value: "face", label: t("فقط گوینده") },
+          ]} />
+          {L.mode === "pip" && (
+            <div className="grid3">
+              <Field label={t("شکل قاب")}>
+                <Select value={L.pip.shape} onChange={(v) => update((q) => { q.layout.pip.shape = v; })} options={[
+                  { value: "portrait", label: t("عمودی") }, { value: "rounded", label: t("افقی") }, { value: "circle", label: t("دایره") }, { value: "square", label: t("مربع") },
+                ]} />
+              </Field>
+              <Field label={t("گوشه")}>
+                <Select value={L.pip.corner} onChange={(v) => update((q) => { q.layout.pip.corner = v; })} options={[
+                  { value: "bottom-right", label: t("پایین راست") }, { value: "bottom-left", label: t("پایین چپ") }, { value: "top-right", label: t("بالا راست") }, { value: "top-left", label: t("بالا چپ") },
+                ]} />
+              </Field>
+              <Field label={t("اندازه")}><input type="range" min={0.12} max={0.4} step={0.01} value={L.pip.size} onChange={(e) => update((q) => { q.layout.pip.size = +e.target.value; })} /></Field>
+            </div>
+          )}
+          <h4>{t("لحظه‌های گوینده تمام‌صفحه")} <Help text={t("مثلاً وقتی از روی متن ChatGPT می‌خوانید، به‌جای صفحه فقط گوینده دیده شود. ویدیو را روی صفحه‌ای که از رویش می‌خوانید نگه دارید و «مشابه این صفحه» را بزنید؛ همه لحظه‌های مشابه پیدا می‌شوند. تشخیص با هوش مصنوعی در تب «هوش مصنوعی» است.")} /></h4>
+          <div className="row gap wrap">
+            {mark === null
+              ? <Btn className="small" onClick={() => setMark(time)}>⟦ {t("از اینجا")}</Btn>
+              : <Btn className="small" kind="primary" onClick={() => {
+                  const s = Math.min(mark, time), e = Math.max(mark, time);
+                  if (e - s > 0.3) update((q) => { q.layout.face_ranges.push({ id: uid(), s, e }); q.layout.face_ranges.sort((a, b) => a.s - b.s); }, true);
+                  setMark(null);
+                }}>⟧ {t("تا اینجا")} ({fmtTime(mark)})</Btn>}
+            <Btn className="small" busy={busy} onClick={async () => { await flush(); post(`/projects/${p.id}/script-detect`, { ref_time: player.current?.time() || time }).catch((e) => toast(e.message, "err")); }}>🎯 {t("مشابه این صفحه")}</Btn>
+          </div>
+          <div className="range-list">
+            {L.face_ranges.map((r) => (
+              <span key={r.id} className="chip">
+                <a onClick={() => player.current?.seek(r.s)}>{fmtTime(r.s)}–{fmtTime(r.e)}</a>
+                <button onClick={() => update((q) => { q.layout.face_ranges = q.layout.face_ranges.filter((x) => x.id !== r.id); })}>✕</button>
+              </span>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      <Card title={t("زوم")} help={t("زوم خودکار جاهایی را که تایپ یا کلیک می‌کنید پیدا می‌کند (بدون هوش مصنوعی). برای زوم دستی، ویدیو را روی لحظه موردنظر نگه دارید.")}
+        actions={<>
+          <Btn className="small" busy={busy} onClick={async () => { await flush(); post(`/projects/${p.id}/autozoom`, {}).catch((e) => toast(e.message, "err")); }}>✨ {t("خودکار")}</Btn>
+          <Btn className="small" onClick={() => update((q) => { q.zooms.push({ id: uid(), s: time, e: time + 4, x: 0.5, y: 0.5, z: 1.6, enabled: true }); }, true)}>＋ {t("اینجا")}</Btn>
+        </>}>
+        {p.zooms.length === 0 ? <p className="muted small">{t("زومی ندارید.")}</p> : (
+          <div className="list">
+            {p.zooms.map((z, i) => (
+              <div key={z.id} className="list-row">
+                <input type="checkbox" checked={z.enabled !== false} onChange={(e) => update((q) => { q.zooms[i].enabled = e.target.checked; })} />
+                <a onClick={() => player.current?.seek(z.s)}>{fmtTime(z.s)}</a>
+                <label className="mini">× <input type="number" step={0.1} min={1.1} max={3} value={z.z} onChange={(e) => update((q) => { q.zooms[i].z = +e.target.value; })} /></label>
+                <label className="mini">↔ <input type="range" min={0} max={1} step={0.01} value={z.x} onChange={(e) => update((q) => { q.zooms[i].x = +e.target.value; })} /></label>
+                <label className="mini">↕ <input type="range" min={0} max={1} step={0.01} value={z.y} onChange={(e) => update((q) => { q.zooms[i].y = +e.target.value; })} /></label>
+                <label className="mini">{t("ثانیه")} <input type="number" step={0.5} value={+(z.e - z.s).toFixed(1)} onChange={(e) => update((q) => { q.zooms[i].e = q.zooms[i].s + Math.max(0.8, +e.target.value); })} /></label>
+                <button className="x" onClick={() => update((q) => { q.zooms.splice(i, 1); })}>✕</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <Card title={t("متن روی تصویر")} help={t("تیتر یا نوار معرفی، با فونت وزیرمتن و نوشتن درست فارسی. در لحظه فعلی پخش‌کننده اضافه می‌شود.")}>
+        <div className="row gap">
+          <input dir="auto" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("متن…")} />
+          <Btn className="small" disabled={!text} onClick={() => { update((q) => { q.overlays.push({ id: uid(), type: "text", s: time, e: time + 4, text, x: 0.5, y: 0.12, enabled: true }); }, true); setText(""); }}>{t("تیتر")}</Btn>
+          <Btn className="small" disabled={!text} onClick={() => { update((q) => { q.overlays.push({ id: uid(), type: "lower_third", s: time, e: time + 5, text, x: 0.5, y: 0.84, enabled: true }); }, true); setText(""); }}>{t("نوار پایین")}</Btn>
+        </div>
+        <div className="list">
+          {p.overlays.filter((o) => o.text !== undefined).map((o) => {
+            const i = p.overlays.indexOf(o);
+            return (
+              <div key={o.id} className="list-row">
+                <input type="checkbox" checked={o.enabled !== false} onChange={(e) => update((q) => { q.overlays[i].enabled = e.target.checked; })} />
+                <a onClick={() => player.current?.seek(o.s)}>{fmtTime(o.s)}</a>
+                <input dir="auto" value={o.text} onChange={(e) => update((q) => { q.overlays[i].text = e.target.value; })} />
+                <label className="mini">{t("ثانیه")} <input type="number" step={0.5} value={+(o.e - o.s).toFixed(1)} onChange={(e) => update((q) => { q.overlays[i].e = q.overlays[i].s + Math.max(0.5, +e.target.value); })} /></label>
+                <button className="x" onClick={() => update((q) => { q.overlays.splice(i, 1); })}>✕</button>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      <Card title={t("عکس و ویدیوی کمکی")} actions={<Btn className="small" onClick={addAssets}>＋ {t("افزودن فایل")}</Btn>}>
+        {p.assets.filter((a) => a.kind !== "audio").length === 0 && <p className="muted small">{t("فایلی اضافه نشده است.")}</p>}
+        <div className="list">
+          {p.assets.filter((a) => a.kind === "image" || a.kind === "video").map((a) => (
+            <div key={a.id} className="list-row">
+              <span className="tag">{a.kind === "image" ? t("عکس") : t("ویدیو")}</span>
+              <span className="grow">{a.name}</span>
+              <Btn className="small" onClick={() => update((q) => { q.overlays.push({ id: uid(), type: a.kind as any, s: time, e: time + (a.kind === "video" ? 5 : 4), asset: a.id, fullscreen: a.kind === "video", w: 0.35, x: 0.5, y: 0.5, enabled: true }); }, true)}>＋ {t("در این لحظه")}</Btn>
+            </div>
+          ))}
+          {p.overlays.filter((o) => o.asset).map((o) => {
+            const i = p.overlays.indexOf(o);
+            return (
+              <div key={o.id} className="list-row sub">
+                <a onClick={() => player.current?.seek(o.s)}>{fmtTime(o.s)}</a>
+                <span className="grow">{p.assets.find((a) => a.id === o.asset)?.name}</span>
+                <label className="mini"><input type="checkbox" checked={!!o.fullscreen} onChange={(e) => update((q) => { q.overlays[i].fullscreen = e.target.checked; })} /> {t("تمام‌صفحه")}</label>
+                <button className="x" onClick={() => update((q) => { q.overlays.splice(i, 1); })}>✕</button>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      <Card title={t("موسیقی، اوترو و برند")} help={t("فایل‌ها (موزیک، صدای زنگوله، آیکون‌ها، لوگو) یک بار در «کیت برند» تعریف می‌شوند.")}
+        actions={<Btn className="small" kind="ghost" onClick={() => go("brand")}>🎨 {t("کیت برند")}</Btn>}>
+        <Toggle value={p.music?.enabled !== false} onChange={(v) => update((q) => { q.music = { ...q.music, enabled: v }; })} label={`${t("موزیک پس‌زمینه خیلی آرام")}${brand.music ? "" : " (" + t("در کیت برند انتخاب نشده") + ")"}`} />
+        <Toggle value={p.brand.outro !== false} onChange={(v) => update((q) => { q.brand.outro = v; })} label={t("اوترو: گوینده تمام‌صفحه + لایک، سابسکرایب و زنگوله")} />
+        <Toggle value={!!p.brand.watermark} onChange={(v) => update((q) => { q.brand.watermark = v; })} label={`${t("لوگو روی ویدیو")}${brand.logo ? "" : " (" + t("انتخاب نشده") + ")"}`} />
+        {brand.intro && <Toggle value={!!p.brand.use_intro} onChange={(v) => update((q) => { q.brand.use_intro = v; })} label={t("اینترو")} />}
+        <More title={t("صدا")}>
+          <Field label={t("حذف نویز (afftdn)")}>
+            <Segmented value={p.audio.denoise || "normal"} onChange={(v) => update((q) => { q.audio.denoise = v; })} options={[
+              { value: "off", label: t("خاموش") }, { value: "light", label: t("کم") }, { value: "normal", label: t("معمولی") }, { value: "strong", label: t("زیاد") },
+            ]} />
+          </Field>
+          <Field label={t("موسیقی چند دسی‌بل آرام‌تر از صدا؟")}>
+            <input type="range" min={14} max={34} step={1} value={p.audio.music_gap_lu ?? 24} onChange={(e) => update((q) => { q.audio.music_gap_lu = +e.target.value; })} />
+          </Field>
+          {p.assets.some((a) => a.kind === "audio") && (
+            <Field label={t("موزیک مخصوص این پروژه")}>
+              <select value={p.music?.asset || ""} onChange={(e) => update((q) => { q.music = { ...q.music, asset: e.target.value }; })}>
+                <option value="">{t("موزیک کیت برند")}</option>
+                {p.assets.filter((a) => a.kind === "audio").map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </Field>
+          )}
+        </More>
+      </Card>
+    </>
+  );
+}
