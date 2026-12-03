@@ -141,8 +141,8 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
 
   const pip = p.layout.pip || {};
   const pipStyle: React.CSSProperties = {
-    width: `${(pip.size || 0.24) * 100}%`,
-    aspectRatio: pip.shape === "circle" || pip.shape === "square" ? "1" : pip.shape === "wide" ? "16/9" : "4/3",
+    width: `${(pip.size || 0.2) * 100}%`,
+    aspectRatio: pip.shape === "circle" || pip.shape === "square" ? "1" : pip.shape === "wide" ? "16/9" : pip.shape === "rounded" ? "4/3" : "3/4",
     borderRadius: pip.shape === "circle" ? "50%" : "10px",
     [String(pip.corner || "bottom-right").includes("left") ? "left" : "right"]: `${(pip.margin || 0.025) * 100}%`,
     [String(pip.corner || "bottom-right").includes("top") ? "top" : "bottom"]: `${(pip.margin || 0.025) * 100 * 16 / 9}%`,
@@ -167,7 +167,7 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
           </div>
         ))}
         {cue && (
-          <div dir="auto" className={`sub-preview pos-${style.position || "bottom"} ${style.box ? "box" : ""}`} style={{ fontFamily: style.font, color: style.color }}>
+          <div dir="auto" className={`sub-preview pos-${style.position || "bottom"} ${style.box ? "box" : ""}`} style={{ fontFamily: style.font, fontWeight: style.weight === "Black" ? 900 : style.weight === "ExtraBold" ? 800 : 700, color: style.color }}>
             {style.karaoke && cueWords.length
               ? cueWords.map((w, i) => (
                   <span key={i} style={now >= w.s && (i + 1 >= cueWords.length || now < cueWords[i + 1].s) ? { color: style.highlight } : undefined}>
