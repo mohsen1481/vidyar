@@ -5,7 +5,7 @@ import sys
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas, binaries, hiddenimports = [], [], []
-for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "soundfile", "av"):
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers", "soundfile", "av", "PIL"):
     try:
         d, b, h = collect_all(pkg)
         datas += d

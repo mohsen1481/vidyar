@@ -10,3 +10,4 @@ onnxruntime==1.32.0
 opencv-python-headless==5.1.0.95
 faster-whisper==1.2.1
 ctranslate2==4.9.1
+pillow==13.0.0
