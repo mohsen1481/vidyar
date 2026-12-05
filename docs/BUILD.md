@@ -59,6 +59,8 @@ Pillow برای نوشتن درست فارسی (Raqm) به کتابخانه FriB
 | متن گفتار با زمان دقیق هر کلمه | faster-whisper (پیش‌فرض: small) |
 | صدا | `highpass` → `afftdn` → `acompressor` → `loudnorm` (دو مرحله، ‎-14 LUFS) → `alimiter`؛ موسیقی و زنگوله با `amix` و `adelay`؛ اندازه‌گیری با `ebur128` و `astats` |
 | فونت | Vazirmatn (Black، ExtraBold، Bold، Medium)، Lalezar |
+| موشن گرافیک و نکته‌ها | Pillow + NumPy + OpenCV، فریم‌به‌فریم با کد، کدگذاری با FFmpeg؛ آیکون‌ها: Material Icons (Apache-2.0) |
+| کارگردان هوشمند | `director.py`: چند درخواست کوچک JSON به هوش مصنوعی (طرح کلی، موشن گرافیک، زوم و نکته‌ها، کادر زوم با مدل بینایی) + اعتبارسنجی + روش جایگزین بدون هوش مصنوعی. Ollama با API بومی و پنجره متن بزرگ‌تر |
 | بررسی کیفیت | Whisper + تحلیل سیگنال (همیشه)، و اگر وصل باشد هوش مصنوعی صوتی/تصویری (Gemini یا هر API سازگار با OpenAI، یا مدل لوکال) |
 
 ## تست‌ها
