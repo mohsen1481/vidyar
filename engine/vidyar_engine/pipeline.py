@@ -39,7 +39,7 @@ def _av_offset(path: str) -> float:
         return 0.0
 
 
-def create_project(name: str, files: list[dict], assets: list[str]) -> dict:
+def create_project(name: str, files: list[dict], assets: list[str], notes: str = "", recipe_id: str | None = None) -> dict:
     """files: [{path, role?}] — roles: screen | face | main (auto-guessed when missing)."""
     sources = []
     for f in files:
@@ -62,6 +62,9 @@ def create_project(name: str, files: list[dict], assets: list[str]) -> dict:
     p["master"] = master["id"]
     p["audio_source"] = master["id"] if master["probe"].get("has_audio") else next(
         (s["id"] for s in sources if s["probe"].get("has_audio")), master["id"])
+    from . import recipe as recipe_mod
+    recipe_mod.apply_to_project(p, recipe_mod.get(recipe_id))
+    p["notes"] = notes or ""
     project.save(p)
     try:
         thumbnail(master["path"], min(5.0, master["probe"]["duration"] / 3), project.cache_dir(p["id"]) / "thumb.jpg")
@@ -150,7 +153,7 @@ def do_sync(p: dict, job) -> dict:
         regs, _ = speech_regions(x[: sr * 600]) if len(x) > sr * 5 else ([], "")
         p["audio_quality"][s["id"]] = quality(x[: sr * 600], sr, regs)
     if not p.get("audio_locked"):
-        pref = config.get("audio.source", "auto")
+        pref = p.get("audio_pref") or config.get("audio.source", "auto")
         if pref == "screen":
             p["audio_source"] = m["id"]
         elif pref == "face":
@@ -245,6 +248,22 @@ def do_subtitles(p: dict, job, style: dict | None = None) -> dict:
     return p
 
 
+def ensure_taskbar(p: dict) -> dict:
+    """Detect the Windows taskbar of the screen recording once (used for the clean crop)."""
+    from . import screen
+    sc = p.setdefault("screen", {})
+    m = project.master(p)
+    if sc.get("taskbar_auto") is None and m["probe"].get("has_video") and m.get("role") != "face":
+        try:
+            sc["taskbar_auto"] = screen.detect_taskbar(m["path"], m["probe"]["duration"], m["probe"].get("width", 0),
+                                                       m["probe"].get("height", 0))
+        except Exception as e:  # noqa: BLE001
+            log.warning("taskbar detection failed: %s", e)
+            sc["taskbar_auto"] = {"px": 0, "confidence": 0}
+        project.save(p)
+    return p
+
+
 def do_track(p: dict, job) -> dict:
     """Pre-compute face tracking for the camera source (used for crops that keep the head inside the frame)."""
     from . import graphics
@@ -265,7 +284,11 @@ def auto_edit(p: dict, job, opts: dict) -> dict:
     face tracking -> (render + quality check + auto fix)."""
     finalize = bool(opts.get("render"))
     w = {"proxy": 0.05, "sync": 0.05, "transcribe": 0.3, "cuts": 0.06, "script": 0.05, "subtitles": 0.02,
-         "zoom": 0.04, "track": 0.08}
+         "zoom": 0.04, "track": 0.08, "director": 0.15}
+    if opts.get("notes") is not None:
+        p["notes"] = opts["notes"]
+        project.save(p)
+    p = ensure_taskbar(p)
     scale_ = 0.6 if finalize else 1.0 / sum(w.values())
     pos = 0.0
 
@@ -294,10 +317,15 @@ def auto_edit(p: dict, job, opts: dict) -> dict:
     if opts.get("subtitles"):
         p = do_subtitles(p, sp)
     sp = span("zoom")
-    if opts.get("auto_zoom"):
+    use_director = opts.get("director", True)
+    if opts.get("auto_zoom") and not use_director:
         from . import smart
         p = smart.auto_zoom(p, sp)
     p = do_track(project.load(p["id"]), span("track"))
+    sp = span("director")
+    if use_director:
+        from . import director
+        director.direct(project.load(p["id"]), sp, use_ai=opts.get("use_ai", True))
     result: dict = {"project": p["id"], "stats": project.load(p["id"])["cuts"].get("stats")}
     if finalize:
         from . import qc

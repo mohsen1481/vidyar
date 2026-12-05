@@ -94,7 +94,8 @@ def _pop(t: float, t0: float, d: float = 0.35) -> float:
     return 1.15 * math.sin(u * math.pi / 2) if u < 0.7 else 1.15 - 0.15 * (u - 0.7) / 0.3
 
 
-def build(W: int, H: int, fps: float, duration: float, brand: dict, out_dir: Path, lang_fa: bool = True) -> dict:
+def build(W: int, H: int, fps: float, duration: float, brand: dict, out_dir: Path, lang_fa: bool = True,
+          times: dict | None = None) -> dict:
     """Render the overlay as a PNG sequence. Returns {pattern, fps, frames, y, band_h, bell_at}."""
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("o_*.png"):
@@ -129,26 +130,32 @@ def build(W: int, H: int, fps: float, duration: float, brand: dict, out_dir: Pat
         centers = centers[::-1]
     c_like, c_sub, c_bell = centers
     t_like, t_sub, t_bell = 0.9, 1.9, 2.9
+    if times:  # follow the speaker: icons react when "like / subscribe / bell" are said
+        t_like = max(0.6, min(duration - 2.5, float(times.get("like", t_like))))
+        t_sub = max(t_like + 0.7, min(duration - 1.8, float(times.get("sub", t_like + 1.0))))
+        t_bell = max(t_sub + 0.7, min(duration - 1.2, float(times.get("bell", t_sub + 1.0))))
     frames = int(math.ceil(duration * fps))
-    path_pts = [(W * 0.85, band_h * 1.2, 0.0), (c_like, cy, t_like), (c_sub, cy, t_sub), (c_bell, cy, t_bell),
+    path_pts = [(W * 0.85, band_h * 1.2, max(0.0, t_like - 0.9)), (c_like, cy, t_like), (c_sub, cy, t_sub), (c_bell, cy, t_bell),
                 (c_bell + 40 * scale, cy + 60 * scale, t_bell + 0.6)]
     for i in range(frames):
         t = i / fps
         canvas = np.zeros((band_h, W, 4), np.uint8)
         fade = 1.0 if t < duration - 0.45 else max(0.0, (duration - t) / 0.45)
-        appear = _pop(t, 0.15)
+        appear = _pop(t, max(0.15, t_like - 0.7))
         like_click = 1.0 - 0.18 * max(0.0, 1 - abs(t - t_like) / 0.12) if t >= t_like - 0.12 else 1.0
         _paste(canvas, like_n, c_like, cy, appear * like_click, alpha=fade)
-        _paste(canvas, subdone_n if t >= t_sub else subon_n, c_sub, cy, _pop(t, 0.25) * (1.0 - 0.12 * max(0.0, 1 - abs(t - t_sub) / 0.12)), alpha=fade)
+        _paste(canvas, subdone_n if t >= t_sub else subon_n, c_sub, cy, _pop(t, max(0.25, t_like - 0.6)) * (1.0 - 0.12 * max(0.0, 1 - abs(t - t_sub) / 0.12)), alpha=fade)
         ang = 0.0
         if t >= t_bell:
             u = t - t_bell
             ang = 24 * math.exp(-u * 2.6) * math.sin(u * 2 * math.pi * 3.2)
-        _paste(canvas, bell_n, c_bell, cy, _pop(t, 0.35), angle=ang, alpha=fade, pivot_top=True)
+        _paste(canvas, bell_n, c_bell, cy, _pop(t, max(0.35, t_like - 0.5)), angle=ang, alpha=fade, pivot_top=True)
         # cursor path
         for k in range(len(path_pts) - 1):
             ax, ay, at = path_pts[k]
             bx, by, bt = path_pts[k + 1]
+            if t < path_pts[0][2]:
+                break
             if at <= t <= bt or (k == len(path_pts) - 2 and t > bt):
                 u = _ease((t - at) / max(1e-3, bt - at - 0.15))
                 px, py = ax + (bx - ax) * u, ay + (by - ay) * u

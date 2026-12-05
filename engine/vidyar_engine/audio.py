@@ -171,7 +171,9 @@ def ebur128(path: Path | str, start: float = 0.0, duration: float = 0.0) -> dict
     txt = r.stderr[r.stderr.rfind("Summary:"):] if "Summary:" in r.stderr else r.stderr
     def grab(rx):
         m = re.search(rx, txt)
-        return float(m.group(1)) if m else None
+        if not m or "inf" in m.group(1):
+            return None
+        return float(m.group(1))
     return {"I": grab(r"I:\s+(-?[\d.]+|-inf) LUFS"), "LRA": grab(r"LRA:\s+(-?[\d.]+) LU"), "TP": grab(r"Peak:\s+(-?[\d.]+) dBFS")}
 
 
@@ -187,10 +189,8 @@ def astats(path: Path | str) -> dict:
                       ("Flat factor", "flat_factor"), ("Peak count", "peak_count")):
         m = re.search(re.escape(key) + r":\s+(-?[\d.]+|-inf)", txt)
         if m:
-            try:
-                out[name] = float(m.group(1))
-            except ValueError:
-                out[name] = -120.0
+            v = m.group(1)
+            out[name] = -120.0 if v == "-inf" else float(v)
     return out
 
 
@@ -275,6 +275,17 @@ def final_mix(voice: Path, dst: Path, duration: float, music: str | None = None,
     run_ffmpeg(inputs + ["-filter_complex", graph, "-map", "[out]", "-ar", "48000", "-c:a", "pcm_s16le",
                          "-t", f"{duration:.3f}", str(dst)], progress, duration, "میکس صدا و موسیقی")
     return dst
+
+
+def synth_pop(path: Path, sr: int = 48000) -> Path:
+    """A very short, soft 'pop' for highlights appearing (deliberately not a whoosh)."""
+    if path.exists():
+        return path
+    t = np.arange(int(sr * 0.12)) / sr
+    f = 900 * np.exp(-t * 30) + 380
+    x = np.sin(2 * np.pi * np.cumsum(f) / sr) * np.exp(-t * 45) * np.minimum(1, t / 0.002)
+    sf.write(str(path), (x * 0.45).astype(np.float32), sr)
+    return path
 
 
 def synth_bell(path: Path, sr: int = 48000) -> Path:

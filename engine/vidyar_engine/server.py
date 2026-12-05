@@ -17,7 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 from . import (GITHUB_REPO, __version__, catalog, config, deps, features, hardware, llm, nle_export, pipeline, project,
-               qc, reels, render, secrets_store, smart, style_ref, subtitles, textrender, transcribe)
+               qc, recipe as recipe_mod, reels, render, screen, secrets_store, smart, style_ref, subtitles, textrender,
+               transcribe)
 from .cutter import TimeMap
 from .ffmpeg_utils import ffmpeg_info, popen_kwargs, reset_cache, thumbnail
 from .jobs import MANAGER, UserError
@@ -166,6 +167,23 @@ def brand_status():
     return {k: {"path": b.get(k, ""), "ok": bool(b.get(k)) and Path(b.get(k, "")).exists()} for k in keys}
 
 
+@app.get("/recipes")
+def recipes():
+    return recipe_mod.list_recipes()
+
+
+@app.put("/recipes/{rid}")
+def put_recipe(rid: str, body: dict = Body(...)):
+    body["id"] = rid
+    return recipe_mod.save(body)
+
+
+@app.delete("/recipes/{rid}")
+def del_recipe(rid: str):
+    recipe_mod.reset(rid)
+    return recipe_mod.list_recipes()
+
+
 @app.get("/features")
 def feats():
     return features.info()
@@ -224,7 +242,8 @@ def create_project(body: dict = Body(...)):
     missing = deps.missing_for("core")
     if missing:
         raise UserError("FFmpeg نصب نیست. اول از صفحه راه‌اندازی آن را نصب کنید.")
-    p = pipeline.create_project(body.get("name", ""), body.get("files", []), body.get("assets", []))
+    p = pipeline.create_project(body.get("name", ""), body.get("files", []), body.get("assets", []),
+                                body.get("notes", ""), body.get("recipe"))
     return p
 
 
@@ -390,6 +409,40 @@ def do_render(pid: str, body: dict = Body(default={})):
             project.update(pid, lambda q: q.setdefault("renders", []).append(res))
         return res
     return _pjob(pid, "render", "پیش‌نمایش سریع" if preview else "خروجی نهایی", run)
+
+
+@app.post("/projects/{pid}/director")
+def run_director(pid: str, body: dict = Body(default={})):
+    from . import director
+    return _pjob(pid, "director", "کارگردان هوشمند (ادیت طبق قالب)",
+                 lambda p, j: director.direct(p, j, body.get("notes"), body.get("use_ai", True)), heavy=False)
+
+
+@app.post("/projects/{pid}/recipe/{rid}")
+def set_recipe(pid: str, rid: str):
+    return project.update(pid, lambda p: recipe_mod.apply_to_project(p, recipe_mod.get(rid)))
+
+
+@app.post("/projects/{pid}/taskbar")
+def detect_taskbar(pid: str):
+    def f(p):
+        p.setdefault("screen", {})["taskbar_auto"] = None
+    p = project.update(pid, f)
+    return pipeline.ensure_taskbar(p)["screen"]
+
+
+@app.get("/projects/{pid}/screen-preview")
+def screen_preview(pid: str, t: float = 5.0):
+    p = project.load(pid)
+    m = project.master(p)
+    sc = p.get("screen") or {}
+    info = m["probe"]
+    W, H = render.canvas_for(info, 720)
+    out = project.cache_dir(pid) / "screen_preview.jpg"
+    screen.preview_frame(m["path"], min(t, info["duration"] * 0.9), W, H, screen.taskbar_px(p, info.get("height", 1080)),
+                         info.get("height", 1080), config.load_settings()["brand"]["colors"], float(sc.get("margin", 0.04)),
+                         int(int(sc.get("radius", 26)) * H / 1080), out)
+    return FileResponse(str(out), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.post("/projects/{pid}/finalize")

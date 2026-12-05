@@ -47,6 +47,12 @@ def new_project(name: str, sources: list[dict], assets: list[dict] | None = None
         "brand": {"use_intro": s["brand"]["use_intro"], "outro": s["brand"]["outro"],
                   "watermark": s["brand"]["watermark"], "bg": s["brand"]["colors"]["bg"]},
         "qc": None,                      # last quality-check report
+        "recipe": "mohtips",             # edit recipe (guide + fixed parameters)
+        "notes": "",                     # per-video instructions for the AI director
+        "screen": {"style": "window", "radius": 26, "margin": 0.04, "taskbar": "auto", "taskbar_auto": None},
+        "motion": [],                    # full-screen motion graphics ranges [{id, s, e, scenes:[{type,data,ms,me}]}]
+        "director": None,                # last director plan summary
+        "sfx": "pop",
         "export": dict(s["export"]),
         "reels": {"candidates": [], "settings": dict(s["reels"]), "topic": ""},
         "style_template": None,
@@ -54,6 +60,18 @@ def new_project(name: str, sources: list[dict], assets: list[dict] | None = None
         "renders": [],
         "steps": {},                     # pipeline checkpoints
     }
+
+
+def finite(x):
+    """Replace NaN/inf (e.g. -inf dB of digital silence) so the project stays valid JSON."""
+    import math
+    if isinstance(x, float):
+        return x if math.isfinite(x) else None
+    if isinstance(x, dict):
+        return {k: finite(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [finite(v) for v in x]
+    return x
 
 
 def pdir(pid: str) -> Path:
@@ -74,6 +92,9 @@ def save(p: dict, snapshot: bool = False) -> dict:
         d = pdir(pid)
         d.mkdir(parents=True, exist_ok=True)
         p["updated"] = time.time()
+        clean = finite(p)
+        p.clear()
+        p.update(clean)
         write_json_atomic(d / "project.json", p)
         if snapshot:
             hist = d / "history"
@@ -90,7 +111,7 @@ def load(pid: str) -> dict:
     if not f.exists():
         raise UserError("پروژه پیدا نشد")
     with _lock(pid):
-        return json.loads(f.read_text("utf-8"))
+        return finite(json.loads(f.read_text("utf-8")))
 
 
 def update(pid: str, fn) -> dict:

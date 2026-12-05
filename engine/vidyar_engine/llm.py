@@ -46,7 +46,32 @@ class LLM:
             raise UserError("مدل انتخاب‌شده صدا را نمی‌فهمد (برای گوش دادن به کات‌ها Gemini یا یک مدل صوتی انتخاب کنید).")
         if self.meta["compat"] == "anthropic":
             return self._anthropic(system, user, images, max_tokens, timeout)
+        if self.provider == "ollama":
+            return self._ollama(system, user, images, json_mode, max_tokens, timeout)
         return self._openai(system, user, images, json_mode, max_tokens, timeout, audios)
+
+    def _ollama(self, system, user, images, json_mode, max_tokens, timeout) -> str:
+        """Native Ollama API so we can raise the context window (the OpenAI-compatible endpoint keeps the small
+        default and silently truncates long transcripts) and force JSON output."""
+        base = self.base.replace("/v1", "")
+        n_ctx = int(config.get("llm.num_ctx", 0) or 0) or min(32768, max(8192, estimate_tokens(system + user) + max_tokens + 1024))
+        msg = {"role": "user", "content": user}
+        if images:
+            msg["images"] = [self._img_b64(i) for i in images]
+        body = {"model": self.model, "stream": False, "messages": [{"role": "system", "content": system}, msg],
+                "options": {"temperature": self.temperature, "num_ctx": n_ctx, "num_predict": max_tokens}}
+        if json_mode:
+            body["format"] = "json"
+        try:
+            r = requests.post(f"{base}/api/chat", json=body, timeout=timeout)
+        except requests.ConnectionError:
+            raise UserError("اتصال به Ollama برقرار نشد. مطمئن شوید برنامه Ollama باز است.")
+        if not r.ok:
+            raise UserError(f"خطای Ollama: {r.status_code} {r.text[:300]}")
+        j = r.json()
+        self.usage["in"] += j.get("prompt_eval_count", 0) or 0
+        self.usage["out"] += j.get("eval_count", 0) or 0
+        return (j.get("message") or {}).get("content", "")
 
     def _img_b64(self, img) -> str:
         data = img if isinstance(img, (bytes, bytearray)) else Path(img).read_bytes()
@@ -99,6 +124,11 @@ class LLM:
         self.usage["in"] += u.get("input_tokens", 0)
         self.usage["out"] += u.get("output_tokens", 0)
         return "".join(b.get("text", "") for b in j.get("content", []) if b.get("type") == "text")
+
+    @property
+    def small(self) -> bool:
+        """Local / small models get shorter prompts (condensed transcripts, brief guide)."""
+        return not self.meta.get("online", True)
 
     def chat_json(self, system: str, user: str, images=None, max_tokens: int = 4096, retries: int = 1, audios=None):
         sys2 = system + "\nOnly answer with valid JSON. No markdown, no explanations."

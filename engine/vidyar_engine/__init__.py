@@ -3,7 +3,7 @@ import os as _os
 import sys as _sys
 from pathlib import Path as _Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 APP_NAME = "Vidyar"
 GITHUB_REPO = "mohsen1481/vidyar"  # change to your GitHub "owner/repo" before publishing
 

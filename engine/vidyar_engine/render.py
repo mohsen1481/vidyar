@@ -14,8 +14,8 @@ import logging
 import time
 from pathlib import Path
 
-from . import config, graphics, outro, project, textrender
-from .audio import assemble, enhance_voice, final_mix, safe_unlink, synth_bell, wav_duration
+from . import config, graphics, motion, outro, project, screen, textrender
+from .audio import assemble, enhance_voice, final_mix, safe_unlink, synth_bell, synth_pop, wav_duration
 from .config import fonts_dir
 from .cutter import TimeMap, keep_ranges
 from .ffmpeg_utils import (ass_path_escape, encoder_args, extract_audio, filter_script_args, probe, run_ffmpeg,
@@ -131,11 +131,16 @@ class Graph:
         return out
 
 
-def outro_range(p: dict, total: float) -> tuple[float, float] | None:
+def outro_range(p: dict, total: float, tm: TimeMap | None = None) -> tuple[float, float] | None:
     b = config.load_settings()["brand"]
     pb = p.get("brand", {})
     if not pb.get("outro", b.get("outro", True)):
         return None
+    os_ = (p.get("director") or {}).get("outro_s")
+    if tm is not None and os_ is not None:
+        o = tm.to_out_clamped(float(os_))
+        if 3.0 <= total - o <= 35.0 and o > total * 0.5:
+            return (round(o, 3), total)
     secs = float(b.get("outro_seconds", 6.0))
     if total < secs + 4:
         return None
@@ -156,7 +161,7 @@ def music_path(p: dict) -> str | None:
 
 
 def build_audio(p: dict, keep: list[tuple[float, float]], work: Path, job, out_dur: float,
-                outro_info: dict | None = None, outro_start: float = 0.0) -> Path:
+                outro_info: dict | None = None, outro_start: float = 0.0, pops: list[float] | None = None) -> Path:
     src = project.source(p, p.get("audio_source")) or project.master(p)
     m = project.master(p)
     sp = src["probe"]
@@ -185,6 +190,10 @@ def build_audio(p: dict, keep: list[tuple[float, float]], work: Path, job, out_d
         if not (bell and Path(bell).exists()):
             bell = str(synth_bell(work / "bell_default.wav"))
         sfx.append((bell, outro_start + float(outro_info["bell_at"]), -6.0))
+    if pops:  # subtle "pop" when a highlight appears (never a whoosh)
+        pop = str(synth_pop(work / "pop.wav"))
+        for t in pops:
+            sfx.append((pop, t, -17.0))
     mixed = work / "voice_final.wav"
     final_mix(enh, mixed, out_dur, music_path(p), float(a.get("music_gap_lu", 24)), float(a.get("target_lufs", -14)),
               sfx, job.sub(0.18, 0.22))
@@ -268,6 +277,80 @@ def build_subtitles(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int, f
     return o
 
 
+def keyword_times(p: dict, tm: TimeMap) -> list[float]:
+    out = []
+    for ov in p.get("overlays", []):
+        if ov.get("type") in ("keyword", "clip") and ov.get("enabled", True):
+            o = tm.to_out(float(ov["s"]))
+            if o is not None:
+                out.append(round(o, 3))
+    out.sort()
+    spaced = []
+    for t in out:
+        if not spaced or t - spaced[-1] > 3.0:
+            spaced.append(t)
+    return spaced
+
+
+def build_keywords(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int, fps: float, work: Path, geo: dict) -> str:
+    """Important-word highlights: a brand pill that slides in at the top of the screen window and fades out."""
+    brand = config.load_settings()["brand"]
+    wx, wy, ww, wh = geo.get("window", (0, 0, W, H))
+    for k, ov in enumerate(p.get("overlays", [])):
+        if ov.get("type") != "keyword" or not ov.get("enabled", True) or not ov.get("text"):
+            continue
+        rs = tm.range_to_out(float(ov["s"]), float(ov["e"]))
+        if not rs:
+            continue
+        a, b = rs[0][0], rs[-1][1]
+        png = motion.keyword_png(str(ov["text"]), ov.get("icon"), W, H, brand, work / "kw" / f"k{k}.png")
+        i = g.add_input(["-loop", "1", "-framerate", f"{fps:.5f}", "-t", f"{b + 0.5:.3f}", "-i", str(png)])
+        lbl, out = g.label("kw"), g.label("lay")
+        g.chain(f"[{i}:v]format=rgba,fade=t=in:st={a:.3f}:d=0.25:alpha=1,fade=t=out:st={b - 0.3:.3f}:d=0.3:alpha=1[{lbl}]")
+        y0 = wy + int(28 * H / 1080)
+        y = f"{y0}-{int(36 * H / 1080)}*pow(max(0,1-(t-{a:.3f})/0.35),3)"
+        g.chain(f"[{base}][{lbl}]overlay=x={wx + ww // 2}-w/2:y='{y}':format=auto:eof_action=pass:"
+                f"enable='between(t,{a:.3f},{b:.3f})'[{out}]")
+        base = out
+    return base
+
+
+def build_motion(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int, fps: float, work: Path, job=None) -> str:
+    """Full-screen code-rendered motion graphics replacing the picture during their ranges (voice continues)."""
+    import hashlib
+    import json as _json
+    brand = config.load_settings()["brand"]
+    m = project.master(p)
+    segs = [x for x in p.get("motion", []) if x.get("enabled", True) and x.get("scenes")]
+    for k, seg in enumerate(segs):
+        rs = tm.range_to_out(float(seg["s"]), float(seg["e"]))
+        if not rs:
+            continue
+        a, b = rs[0][0], rs[-1][1]
+        dur = b - a
+        scenes = []
+        for sc in seg["scenes"]:
+            ss = tm.to_out_clamped(float(sc.get("ms", seg["s"]))) - a
+            ee = tm.to_out_clamped(float(sc.get("me", seg["e"]))) - a
+            if ee - ss > 0.3:
+                scenes.append({"type": sc["type"], "data": sc.get("data", {}), "s": max(0.0, ss), "e": min(dur, ee)})
+        if not scenes:
+            continue
+        scenes[0]["s"], scenes[-1]["e"] = 0.0, dur
+        key = hashlib.sha1(_json.dumps([scenes, W, H, fps, round(dur, 3), brand.get("colors")], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+        mp4 = work / "motion" / f"mg_{key}.mp4"
+        if not mp4.exists():
+            motion.render_segment(scenes, dur, W, H, fps, brand, mp4, src=m["path"],
+                                  progress=job.sub(k / len(segs), (k + 1) / len(segs)) if job else None)
+        i = g.add_input(["-i", str(mp4)])
+        lbl, out = g.label("mg"), g.label("lay")
+        g.chain(f"[{i}:v]format=rgba,setpts=PTS-STARTPTS+{a:.3f}/TB,fade=t=in:st={a:.3f}:d=0.2:alpha=1,"
+                f"fade=t=out:st={max(a, b - 0.2):.3f}:d=0.2:alpha=1[{lbl}]")
+        g.chain(f"[{base}][{lbl}]overlay=0:0:format=auto:eof_action=pass:enable='between(t,{a:.3f},{b:.3f})'[{out}]")
+        base = out
+    return base
+
+
 def face_crop(g: Graph, lbl_in: str, face: dict, tw: int, th: int, plan_args: dict, work: Path, name: str) -> str:
     """Scale the (selected) face stream to cover tw x th and crop a window that follows the face."""
     fi = face["probe"]
@@ -301,18 +384,37 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
     bg = (p.get("brand", {}).get("bg") or brand["colors"]["bg"]).lstrip("#")
     scale = H / 1080
     sel = select_expr(keep, fps)
+    geo: dict = {}
 
+    mi = m["probe"]
+    sc_cfg = p.get("screen") or {}
+    is_screen = m.get("role") == "screen" or (m.get("role") in ("main", "", None) and not (m.get("face") or {}).get("found"))
+    tb = screen.taskbar_px(p, mi.get("height", 1080)) if is_screen else 0
+    window = sc_cfg.get("style", "window") == "window" and is_screen
+    src_w, src_h = mi.get("width", 1920), max(2, mi.get("height", 1080) - tb)
+    if window:
+        wx, wy, ww, wh = screen.window_box(W, H, src_w, src_h, float(sc_cfg.get("margin", 0.04)))
+    else:
+        wx, wy, ww, wh = 0, 0, W, H
+    geo["window"] = (wx, wy, ww, wh)
     i0 = g.add_input(["-i", m["path"]])
     scr = g.label("scr")
-    g.chain(f"[{i0}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,"
-            f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=bicubic,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[{scr}]")
+    crop = f"crop=iw:ih-{int(tb)}:0:0," if tb else ""
+    if window:
+        g.chain(f"[{i0}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,{crop}"
+                f"scale={ww}:{wh}:flags=bicubic,setsar=1[{scr}]")
+    else:
+        g.chain(f"[{i0}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,{crop}"
+                f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=bicubic,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[{scr}]")
     zs = []
+    yk = mi.get("height", 1080) / max(1, src_h)  # zoom targets are stored in full-frame coordinates
     for z in p.get("zooms", []):
         if not z.get("enabled", True):
             continue
         rs = tm.range_to_out(float(z["s"]), float(z["e"]))
         if rs and rs[-1][1] - rs[0][0] > 0.6:
-            zs.append((rs[0][0], rs[-1][1], max(1.05, min(3.0, float(z.get("z", 1.6)))), float(z.get("x", 0.5)), float(z.get("y", 0.5))))
+            zy = min(0.98, float(z.get("y", 0.5)) * yk)
+            zs.append((rs[0][0], rs[-1][1], max(1.05, min(3.0, float(z.get("z", 1.6)))), float(z.get("x", 0.5)), zy))
     zs.sort()
     merged = []
     for z in zs:
@@ -321,10 +423,43 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
         merged.append(z)
     base = scr
     if merged:
-        Z, X, Y = zoom_exprs(merged, fps)
+        Z, X, Y = zoom_exprs(merged, fps, ramp=0.55)
         zl = g.label("zm")
-        g.chain(f"[{base}]zoompan=z='{Z}':x='{X}':y='{Y}':d=1:s={W}x{H}:fps={fps:.5f}[{zl}]")
+        g.chain(f"[{base}]zoompan=z='{Z}':x='{X}':y='{Y}':d=1:s={ww}x{wh}:fps={fps:.5f}[{zl}]")
         base = zl
+    if window:
+        bgp = screen.background(W, H, brand.get("colors", {}), work / "bg.png")
+        bi = g.add_input(["-loop", "1", "-framerate", f"{fps:.5f}", "-t", f"{tm.duration + 1:.3f}", "-i", str(bgp)])
+        bgl = g.label("bg")
+        g.chain(f"[{bi}:v]format=yuv420p,setsar=1[{bgl}]")
+        fa = screen.window_assets(ww, wh, int(int(sc_cfg.get("radius", 26)) * H / 1080), work)
+        geo["window_assets"] = fa
+        base = _framed(g, bgl, base, fa, wx, wy, None)
+
+    # teaser / example clips from other moments of the screen recording, shown in the window
+    for ov in p.get("overlays", []):
+        if ov.get("type") != "clip" or not ov.get("enabled", True):
+            continue
+        rs = tm.range_to_out(float(ov["s"]), float(ov["e"]))
+        if not rs:
+            continue
+        a, b_ = rs[0][0], rs[-1][1]
+        d = b_ - a
+        ci = g.add_input(["-ss", f"{max(0.0, float(ov['source_s'])):.3f}", "-t", f"{d + 0.3:.3f}", "-i", m["path"]])
+        cl = g.label("clip")
+        g.chain(f"[{ci}:v]fps={fps:.5f},{crop}scale={ww}:{wh}:flags=bicubic,setsar=1,setpts=PTS-STARTPTS+{a:.3f}/TB[{cl}]")
+        if window:
+            base = _framed(g, base, cl, {"mask": geo["window_assets"]["mask"]}, wx, wy, f"between(t,{a:.3f},{b_:.3f})")
+        else:
+            o = g.label("lay")
+            g.chain(f"[{base}][{cl}]overlay={wx}:{wy}:eof_action=pass:enable='between(t,{a:.3f},{b_:.3f})'[{o}]")
+            base = o
+        if ov.get("label"):
+            pill = textrender.pill(str(ov["label"]), bg=brand["colors"].get("primary", "#FFD400"), color="#1A1033",
+                                   size=int(46 * H / 1080))
+            pp = work / f"clip_{ov['id']}.png"
+            pill.save(pp)
+            base = g.overlay_png(base, pp, f"{wx + ww // 2}-w/2", f"{wy + int(30 * H / 1080)}", f"between(t,{a:.3f},{b_:.3f})")
 
     face = project.role_source(p, "face")
     layout = p.get("layout", {})
@@ -433,7 +568,9 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
         base = out
 
     base = build_text_layers(p, g, base, tm, W, H, fps, work)
-    base = build_subtitles(p, g, base, tm, W, H, fps, work, job.sub(0, 1) if job else None)
+    base = build_keywords(p, g, base, tm, W, H, fps, work, geo)
+    base = build_motion(p, g, base, tm, W, H, fps, work, job.sub(0, 0.6) if job else None)
+    base = build_subtitles(p, g, base, tm, W, H, fps, work, job.sub(0.6, 1) if job else None)
 
     if outro_rng and outro_info:
         oi = g.add_input(["-framerate", f"{fps:.5f}", "-start_number", "0", "-i", outro_info["pattern"]])
@@ -506,13 +643,16 @@ def render(p: dict, job, out_path: Path | None = None, preview: bool = False) ->
     work.mkdir(parents=True, exist_ok=True)
     job.update(0.01, "آماده‌سازی رندر")
 
-    rng = outro_range(p, tm.duration)
+    rng = outro_range(p, tm.duration, tm)
     oinfo = None
     if rng:
         job.update(0.02, "ساخت انیمیشن اوترو")
+        from .director import outro_icon_times
         oinfo = outro.build(W, H, fps, rng[1] - rng[0], config.load_settings()["brand"], work / "outro",
-                            lang_fa=(p.get("transcript") or {}).get("language", "fa") == "fa")
-    voice = build_audio(p, keep, work, job, tm.duration, oinfo, rng[0] if rng else 0.0)
+                            lang_fa=(p.get("transcript") or {}).get("language", "fa") == "fa",
+                            times=outro_icon_times(p, tm, rng[0], tm.duration))
+    pops = keyword_times(p, tm) if p.get("sfx", "pop") == "pop" else []
+    voice = build_audio(p, keep, work, job, tm.duration, oinfo, rng[0] if rng else 0.0, pops)
     job.update(0.24, "ساخت لایه‌های تصویر")
     g = Graph()
     vmain = build_video(p, g, keep, tm, W, H, fps, work, rng, oinfo, job.sub(0.24, 0.3))
@@ -555,6 +695,10 @@ def render(p: dict, job, out_path: Path | None = None, preview: bool = False) ->
             f.unlink(missing_ok=True)
         for f in (work / "outro").glob("o_*.png"):
             f.unlink(missing_ok=True)
+        mdir = work / "motion"
+        if mdir.exists():  # keep only the last 12 rendered motion segments (cache)
+            for f in sorted(mdir.glob("mg_*.mp4"), key=lambda x: x.stat().st_mtime)[:-12]:
+                f.unlink(missing_ok=True)
     return {"path": str(out_path), "duration": round(total, 2), "original": round(info["duration"], 2),
             "removed": round(info["duration"] - tm.duration, 2), "encoder": enc, "width": W, "height": H,
             "seconds": round(time.time() - t0, 1), "preview": preview, "time": time.time(),

@@ -169,6 +169,11 @@ def check(p: dict, rr: dict, job, use_ai: bool = True, retranscribe: bool = True
             except UserError as e:
                 issues.append(_issue("ai", 0, f"بررسی با هوش مصنوعی انجام نشد: {e}", "info", source="ai"))
 
+    # 7) black frames
+    job.update(0.98, "بررسی فریم سیاه")
+    for t0, t1 in black_frames(rr["path"]):
+        issues.append(_issue("black", t0, f"فریم سیاه ناخواسته ({t1 - t0:.1f} ثانیه)", "error"))
+
     # de-duplicate (same kind within 0.3 s)
     uniq: list[dict] = []
     for it in sorted(issues, key=lambda i: (i["t"], i["kind"])):
@@ -178,8 +183,66 @@ def check(p: dict, rr: dict, job, use_ai: bool = True, retranscribe: bool = True
     penalty = sum({"error": 8, "warn": 3, "info": 0}.get(i["severity"], 2) for i in uniq)
     report = {"score": max(0, 100 - penalty), "issues": uniq, "loudness": lo, "astats": st, "joins": len(joins),
               "ai": ai_used, "file": rr["path"]}
+    report["checklist"] = checklist(p, rr, uniq)
     job.update(1.0, "بررسی کیفیت تمام شد")
     return report
+
+
+def black_frames(path: str) -> list[tuple[float, float]]:
+    import re
+    import subprocess
+
+    from .ffmpeg_utils import ffmpeg_path, popen_kwargs
+    r = subprocess.run([ffmpeg_path(), "-hide_banner", "-nostdin", "-i", path, "-vf", "blackdetect=d=0.25:pix_th=0.06",
+                        "-an", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace", **popen_kwargs())
+    out = []
+    for m in re.finditer(r"black_start:([\d.]+) black_end:([\d.]+)", r.stderr):
+        out.append((float(m.group(1)), float(m.group(2))))
+    return out
+
+
+def checklist(p: dict, rr: dict, issues: list[dict]) -> list[dict]:
+    """The user's 13-point final review, answered from measurements."""
+    kinds = {i["kind"] for i in issues}
+    face = project.role_source(p, "face")
+    m = project.master(p)
+    d = p.get("director") or {}
+    sync = p.get("sync") or {}
+
+    def item(n, label, ok, note=""):
+        return {"n": n, "label": label, "status": "na" if ok is None else ("ok" if ok else "warn"), "note": note}
+
+    cover = None
+    if face:
+        f = project.cache_dir(p["id"]) / f"facetrack_{face['id']}.json"
+        try:
+            tr = json.loads(f.read_text("utf-8"))
+            cover = len(tr) / max(1.0, face["probe"]["duration"] * 2.0)
+        except Exception:
+            cover = 0.0
+    intro_ok = None
+    if d:
+        intro_ok = bool(d.get("clips") or d.get("intro_style") in ("face", "motion") or any(
+            x.get("s", 1e9) <= (d.get("intro_end_s") or 0) for x in p.get("motion", [])))
+    dyn = len([z for z in p.get("zooms", []) if z.get("enabled", True)]) + len(p.get("motion", [])) + \
+        len([o for o in p.get("overlays", []) if o.get("enabled", True)])
+    return [
+        item(1, "دو فایل درست سینک شده‌اند", (bool(sync.get("reliable")) if face else None),
+             f"اختلاف {sync.get('offset', 0):.3f}s، اطمینان {sync.get('confidence', 0)}" if face else "یک فایل"),
+        item(2, "فقط صدای ضبط صفحه استفاده شده", p.get("audio_source") == m["id"] if face else None),
+        item(3, "صدای دوربین در خروجی نیست", (p.get("audio_source") != face["id"]) if face else None),
+        item(4, "تپق‌ها و تکرارها حذف شده‌اند", not ({"repeat", "ai_repeat"} & kinds)),
+        item(5, "هیچ کلمه‌ای ناقص کات نشده", not ({"clipped_word", "missing_words", "ai_cut_word"} & kinds)),
+        item(6, "گوینده در مرکز قاب خودش است", (cover is not None and cover > 0.5) if face else None,
+             f"صورت در {int((cover or 0) * 100)}٪ فریم‌ها پیدا شد" if face else ""),
+        item(7, "اینترو المان بصری دارد", intro_ok),
+        item(8, "بخش اصلی پویاست (زوم، نکته، گرافیک)", dyn > 0, f"{dyn} المان"),
+        item(9, "اوترو با تصویر تمام‌صفحه گوینده", bool(rr.get("outro")) and bool(face) if face else bool(rr.get("outro"))),
+        item(10, "لایک، سابسکرایب و زنگوله نمایش داده می‌شوند", bool(rr.get("outro"))),
+        item(11, "بدون فریم سیاه یا ایراد صوتی", not ({"black", "click", "peak", "ai_click", "ai_distortion"} & kinds)),
+        item(12, "صدا و حرکت لب هماهنگ است", bool(sync.get("reliable")) if face else None),
+        item(13, "محتوا کامل و قابل فهم است", "missing_words" not in kinds),
+    ]
 
 
 def _ai_listen(client, x: np.ndarray, sr: int, joins: list[tuple[float, int]], job, max_joins: int = 80) -> list[dict]:
