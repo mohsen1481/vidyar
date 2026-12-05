@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FILTERS, onFileDrop, pickFiles, post } from "../api";
+import { FILTERS, get, onFileDrop, pickFiles, post } from "../api";
 import { t } from "../i18n";
 import { useApp } from "../store";
 import { Btn, Card, More, Toggle } from "../ui";
@@ -14,7 +14,12 @@ export default function NewProject() {
   const [assets, setAssets] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [opts, setOpts] = useState({ auto: true, auto_zoom: true, subtitles: false, script_detect: true, render: false });
+  const [opts, setOpts] = useState({ auto: true, subtitles: false, script_detect: true, render: false });
+  const [notes, setNotes] = useState("");
+  const [recipes, setRecipes] = useState<any[]>([]);
+  const [recipe, setRecipe] = useState("mohtips");
+  const [ai, setAi] = useState<any>(null);
+  useEffect(() => { get("/recipes").then(setRecipes); get("/ai/status").then(setAi); }, []);
 
   useEffect(() => {
     let un: (() => void) | undefined;
@@ -31,9 +36,9 @@ export default function NewProject() {
     if (!files.length || !(await ensureDeps(["ffmpeg"]))) return;
     setBusy(true);
     try {
-      const p = await post<Project>("/projects", { name, files, assets });
+      const p = await post<Project>("/projects", { name, files, assets, notes, recipe });
       if (opts.auto && (await ensureWhisper()) !== "cancel") {
-        await post<Job>(`/projects/${p.id}/auto`, { ...opts, script_detect: opts.script_detect && files.length > 1 });
+        await post<Job>(`/projects/${p.id}/auto`, { ...opts, director: true, notes, script_detect: opts.script_detect && files.length > 1 });
       }
       go("editor", p.id);
     } catch (e: any) {
@@ -66,7 +71,18 @@ export default function NewProject() {
             <button className="x" onClick={() => setFiles(files.filter((_, j) => j !== i))}>✕</button>
           </div>
         ))}
-        <More title={t("گزینه‌ها: نام، فایل‌های کمکی، کارهای خودکار")}>
+        <label className="field">
+          <span className="field-l">{t("توضیحات مخصوص این ویدیو (اختیاری)")}</span>
+          <textarea rows={3} dir="auto" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t("مثلاً: از جمله «از نظر فنی، یکی از مهم‌ترین تغییرات Qwen4 …» تا آخر بخشی که از روی متن می‌خوانم، موشن گرافیک تمام‌صفحه بساز. در اینترو، مثال‌های ساخت بازی و سیاه‌چاله را که بعداً نشان می‌دهم بیاور.")} />
+        </label>
+        <p className="muted small">
+          {t("ادیت طبق سبک")} <b>{recipes.find((r) => r.id === recipe)?.name || "mohtips"}</b>
+          {" · "}{ai?.ok ? <>{t("هوش مصنوعی")}: <b>{ai.name}</b></> : <span className="warn">{t("هوش مصنوعی وصل نیست؛ ادیت ساده‌تر و بدون موشن گرافیک هوشمند انجام می‌شود")}</span>}
+        </p>
+        <More title={t("گزینه‌ها: نام، سبک، فایل‌های کمکی، کارهای خودکار")}>
+          {recipes.length > 1 && (
+            <select value={recipe} onChange={(e) => setRecipe(e.target.value)}>{recipes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
+          )}
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("نام پروژه (اختیاری)")} />
           <div className="row gap wrap" style={{ marginTop: 8 }}>
             {assets.map((a, i) => <span key={a + i} className="chip">{name0(a)} <button onClick={() => setAssets(assets.filter((_, j) => j !== i))}>✕</button></span>)}
@@ -75,7 +91,6 @@ export default function NewProject() {
           <Toggle value={opts.auto} onChange={(v) => setOpts({ ...opts, auto: v })} label={t("بلافاصله ادیت خودکار شود")} />
           {opts.auto && (
             <div className="indent">
-              <Toggle value={opts.auto_zoom} onChange={(v) => setOpts({ ...opts, auto_zoom: v })} label={t("زوم خودکار")} />
               <Toggle value={opts.subtitles} onChange={(v) => setOpts({ ...opts, subtitles: v })} label={t("زیرنویس")} />
               {two && <Toggle value={opts.script_detect} onChange={(v) => setOpts({ ...opts, script_detect: v })} label={t("گوینده تمام‌صفحه هنگام خواندن از روی متن")} />}
               <Toggle value={opts.render} onChange={(v) => setOpts({ ...opts, render: v })} label={t("در پایان خروجی بساز و کیفیت را بررسی کن")} />

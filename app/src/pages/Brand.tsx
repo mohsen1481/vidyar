@@ -1,7 +1,8 @@
 import { FILTERS, mediaUrl, pickFiles } from "../api";
 import { t } from "../i18n";
 import { useApp } from "../store";
-import { Btn, Card, Field, Segmented, Select, Toggle } from "../ui";
+import { Btn, Card, Field, Select, Toggle } from "../ui";
+import RecipeEditor from "../components/RecipeEditor";
 
 const name0 = (p: string) => (p ? p.split(/[\\/]/).pop() : "");
 
@@ -35,23 +36,13 @@ export default function Brand() {
   const set = (patch: any) => setSettings({ brand: patch });
   return (
     <div className="page narrow">
-      <h1>{t("کیت برند")}</h1>
-      <p className="muted">{t("فایل‌های خودتان را یک بار اینجا بدهید؛ در همه ویدیوها و ریلزها استفاده می‌شوند.")}</p>
+      <h1>{t("برند و سبک تدوین")}</h1>
+      <p className="muted">{t("سبک ادیت و فایل‌های خودتان را یک بار اینجا تنظیم کنید؛ در همه ویدیوها استفاده می‌شوند.")}</p>
+      <RecipeEditor />
 
-      <Card title={t("صدا")} help={t("موسیقی خیلی آرام زیر صدا پخش می‌شود (به‌طور پیش‌فرض ۲۴ دسی‌بل آرام‌تر از صدای گوینده). صدای زنگوله دقیقاً وقتی در اوترو روی زنگوله کلیک می‌شود پخش می‌شود.")}>
-        <Field label={t("صدای اصلی ویدیو وقتی دو فایل دارید")}>
-          <Segmented value={settings.audio.source} onChange={(v) => setSettings({ audio: { source: v } })} options={[
-            { value: "auto", label: t("خودکار (بهترین کیفیت)") }, { value: "screen", label: t("صدای ضبط صفحه") }, { value: "face", label: t("صدای دوربین") },
-          ]} />
-        </Field>
+      <Card title={t("صدا")} help={t("موسیقی خیلی آرام زیر صدا پخش می‌شود (مقدارش در سبک تدوین است). صدای زنگوله دقیقاً وقتی در اوترو روی زنگوله کلیک می‌شود پخش می‌شود.")}>
         <AssetRow label="موزیک پس‌زمینه" k="music" kind="audio" />
         <AssetRow label="صدای زنگوله" k="bell_sound" kind="audio" hint="اگر ندهید، یک صدای زنگ ساده استفاده می‌شود" />
-        <Field label={t("موسیقی چند دسی‌بل آرام‌تر از صدا باشد؟")}>
-          <div className="row gap">
-            <input type="range" min={14} max={34} step={1} value={settings.audio.music_gap_lu} onChange={(e) => setSettings({ audio: { music_gap_lu: +e.target.value } })} />
-            <b className="nowrap">{settings.audio.music_gap_lu} dB</b>
-          </div>
-        </Field>
       </Card>
 
       <Card title={t("اوترو (لایک، سابسکرایب، زنگوله)")} help={t("در ثانیه‌های پایانی، تصویر گوینده تمام‌صفحه می‌شود؛ نشانگر موس روی لایک، سابسکرایب و زنگوله کلیک می‌کند و زنگوله تکان می‌خورد.")}>
