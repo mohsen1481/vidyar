@@ -15,7 +15,7 @@ import JobsDrawer from "./components/JobsDrawer";
 const NAV: { id: Page; icon: string; label: string }[] = [
   { id: "home", icon: "🏠", label: "پروژه‌ها" },
   { id: "editor", icon: "✂️", label: "ویرایشگر" },
-  { id: "brand", icon: "🎨", label: "کیت برند" },
+  { id: "brand", icon: "🎨", label: "برند و سبک" },
   { id: "settings", icon: "⚙️", label: "تنظیمات" },
 ];
 

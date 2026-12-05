@@ -80,6 +80,9 @@ export const del = <T = any>(p: string) => api<T>(p, { method: "DELETE" });
 export function mediaUrl(path: string) {
   return `${base}/media?path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`;
 }
+export function engineUrl(path: string) {
+  return `${base}${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
 export function thumbUrl(path: string, t = 0, w = 320) {
   return `${base}/thumb?path=${encodeURIComponent(path)}&t=${t}&w=${w}&token=${encodeURIComponent(token)}`;
 }

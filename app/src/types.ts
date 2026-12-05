@@ -73,7 +73,11 @@ export interface Zoom extends Range {
 }
 
 export interface Overlay extends Range {
-  type: "text" | "lower_third" | "image" | "video" | "callout";
+  type: "text" | "lower_third" | "image" | "video" | "callout" | "keyword" | "clip";
+  icon?: string;
+  source_s?: number;
+  label?: string;
+  director?: boolean;
   text?: string;
   asset?: string;
   x?: number;
@@ -115,6 +119,12 @@ export interface Project {
   subtitles: { enabled: boolean; burn: boolean; cues: Cue[]; language: string; style: any; translations: Record<string, Cue[]>; burn_language?: string };
   music: { enabled?: boolean; asset: string };
   qc: any;
+  notes: string;
+  recipe: string;
+  screen: { style: string; radius: number; margin: number; taskbar: any; taskbar_auto: any };
+  motion: { id: string; s: number; e: number; enabled?: boolean; why?: string; scenes: { type: string; data: any; ms: number; me: number }[] }[];
+  director: any;
+  sfx: string;
   audio: any;
   brand: any;
   export: any;
