@@ -11,7 +11,7 @@ const LANGS = [["en", "انگلیسی"], ["fa", "فارسی"], ["ar", "عربی"
 const KIND: Record<string, string> = {
   loudness: "بلندی صدا", peak: "پیک صدا", music_loud: "موسیقی بلند", click: "تیک در کات", clipped_word: "کلمه بریده",
   repeat: "تکرار باقی‌مانده", missing_words: "کلمه گم‌شده", ai_cut_word: "کلمه بریده (AI)", ai_click: "تیک (AI)",
-  ai_unnatural: "کات غیرطبیعی (AI)", ai_repeat: "تکرار (AI)", ai_visual: "تصویر (AI)", ai: "هوش مصنوعی",
+  ai_unnatural: "کات غیرطبیعی (AI)", ai_repeat: "تکرار (AI)", ai_visual: "تصویر (AI)", ai: "هوش مصنوعی", black: "فریم سیاه",
 };
 
 /** All AI features in one tab, using the AI configured once (status bar on top). */
@@ -19,12 +19,12 @@ export default function AiTab({ p, busy, flush, reload, openExport }: TabProps) 
   const { toast, waitJob, onJobDone, ensureDeps } = useApp();
   const [st, setSt] = useState<any>(null);
   const [setup, setSetup] = useState(false);
-  const [instr, setInstr] = useState("");
+  const [notes, setNotes] = useState(p.notes || "");
+  const d = p.director;
   const [glossary, setGlossary] = useState("");
   const [target, setTarget] = useState("en");
   const [url, setUrl] = useState("");
   const [styles, setStyles] = useState<any[]>([]);
-  const [last, setLast] = useState<any>(null);
   const loadSt = () => get("/ai/status").then(setSt);
   useEffect(() => { loadSt(); get("/styles").then(setStyles); return onJobDone((j) => j.kind === "style" && get("/styles").then(setStyles)); }, []);
 
@@ -51,15 +51,27 @@ export default function AiTab({ p, busy, flush, reload, openExport }: TabProps) 
         <Btn className="small" kind={ready ? "ghost" : "primary"} onClick={() => setSetup(true)}>⚙ {t("تنظیم")}</Btn>
       </div>
 
-      <Card title={t("ادیت هوشمند")} help={t("هوش مصنوعی متن و چند فریم از ویدیو را می‌بیند و زوم، تیتر، گوینده تمام‌صفحه و جای عکس/ویدیوهای کمکی را پیشنهاد و اعمال می‌کند. همه در تب «صحنه» قابل تغییرند.")}>
-        <textarea rows={2} value={instr} onChange={(e) => setInstr(e.target.value)} placeholder={t("دستور اختیاری؛ مثلاً: روی تنظیمات زوم کن و تیتر هر بخش را بنویس")} />
+      <Card className="hero" title={"🎬 " + t("کارگردان هوشمند (ادیت طبق سبک)")} help={t("هوش مصنوعی طبق «سبک تدوین» و توضیحات این ویدیو تصمیم می‌گیرد: اینترو (نمونه‌های جذاب از ادامه ویدیو یا موشن گرافیک)، بخش‌هایی که موشن گرافیک تمام‌صفحه می‌شوند، زوم‌های هدفمند، نکته‌های برجسته و شروع اوترو. همه در تب «صحنه» قابل تغییرند.")}>
+        <textarea rows={3} dir="auto" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t("توضیحات مخصوص این ویدیو؛ مثلاً از جمله «…» تا آخر خواندن، موشن گرافیک تمام‌صفحه؛ در اینترو مثال‌های … را نشان بده.")} />
         <div className="row end gap">
-          {last?.summary && <span className="muted small grow">{last.summary}</span>}
-          <Btn kind="primary" busy={busy} disabled={!ready || !p.transcript} onClick={async () => {
-            const r = await run(`/projects/${p.id}/ai-edit`, { instructions: instr, vision: true });
-            if (r?.status === "done") { setLast(r.result); toast(t("{n} پیشنهاد اعمال شد", { n: num(r.result.applied) }), "ok"); }
+          {!ready && <span className="muted small grow">{t("بدون هوش مصنوعی، ادیت با قانون‌های ساده انجام می‌شود.")}</span>}
+          <Btn kind="primary" busy={busy} disabled={!p.transcript} onClick={async () => {
+            const r = await run(`/projects/${p.id}/director`, { notes, use_ai: true });
+            if (r?.status === "done") toast(t("طرح ادیت اعمال شد"), "ok");
           }}>✨ {t("اجرا")}</Btn>
         </div>
+        {d && (
+          <div className="dir-sum">
+            <span className="tag">{d.engine === "rules" ? t("بدون هوش مصنوعی") : d.engine.split(":").slice(1).join(" · ")}</span>
+            <span>{t("موشن گرافیک")}: <b>{num(d.motion)}</b></span>
+            <span>{t("زوم")}: <b>{num(d.zooms)}</b></span>
+            <span>{t("نکته")}: <b>{num(d.keywords)}</b></span>
+            <span>{t("نمونه در اینترو")}: <b>{num(d.clips)}</b></span>
+            {d.anchors?.length > 0 && <span className="ok">✓ {t("{n} جمله از توضیحات شما پیدا شد", { n: num(d.anchors.length) })}</span>}
+            {d.cost > 0 && <span className="muted">${d.cost}</span>}
+            {d.report?.length > 0 && <span className="warn small">{d.report.join(" · ")}</span>}
+          </div>
+        )}
       </Card>
 
       <Card title={t("بررسی کیفیت خروجی")} help={t("به محل همه کات‌ها گوش می‌دهد (کلمه بریده، تیک، تکرار)، بلندی صدا و سطح موسیقی را با ebur128/astats اندازه می‌گیرد و فریم‌ها را بررسی می‌کند. بدون هوش مصنوعی صوتی هم با Whisper و تحلیل سیگنال انجام می‌شود.")}
@@ -75,6 +87,15 @@ export default function AiTab({ p, busy, flush, reload, openExport }: TabProps) 
                   {qc.rounds ? ` · ${t("{n} مورد خودکار اصلاح شد", { n: num(qc.fixed?.length || 0) })}` : ""}</div>
               </div>
             </div>
+            {qc.checklist && (
+              <div className="checklist">
+                {qc.checklist.map((c: any) => (
+                  <div key={c.n} className={`ck ${c.status}`} title={c.note}>
+                    <span>{c.status === "ok" ? "✓" : c.status === "na" ? "–" : "!"}</span>{t(c.label)}
+                  </div>
+                ))}
+              </div>
+            )}
             {qc.issues.length === 0 ? <p className="ok">✓ {t("مشکلی پیدا نشد.")}</p> : (
               <div className="list">
                 {qc.issues.map((i: any) => (

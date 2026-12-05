@@ -12,18 +12,19 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 export function AutoEditCard({ p, busy, flush }: Pick<TabProps, "p" | "busy" | "flush">) {
   const { ensureWhisper, toast, settings } = useApp();
   const face = p.sources.find((s) => s.role === "face" && s.id !== p.master);
-  const [opts, setOpts] = useState({ subtitles: false, auto_zoom: true, script_detect: !!face, render: false });
+  const [opts, setOpts] = useState({ subtitles: false, script_detect: !!face, render: false });
+  const [notes, setNotes] = useState(p.notes || "");
   async function run() {
     const w = await ensureWhisper();
     if (w === "cancel") return;
     await flush();
-    await post<Job>(`/projects/${p.id}/auto`, opts).catch((e) => toast(e.message, "err"));
+    await post<Job>(`/projects/${p.id}/auto`, { ...opts, director: true, notes }).catch((e) => toast(e.message, "err"));
   }
   return (
-    <Card className="hero" title={"✨ " + t("ادیت کامل خودکار")}
-      help={t("سینک دو فایل، انتخاب صدای بهتر، حذف تپق‌ها، تکرارها، سکوت‌ها و کلمات اضافه با دقت کلمه، دنبال کردن صورت، و در صورت انتخاب: زیرنویس، زوم، خروجی و بررسی کیفیت. فایل اصلی تغییر نمی‌کند.")}>
+    <Card className="hero" title={"✨ " + t("ادیت کامل طبق سبک")}
+      help={t("سینک، صدای ضبط صفحه، حذف تپق‌ها و سکوت‌ها با دقت کلمه، کراپ تسک‌بار، قاب‌ها، دنبال کردن صورت؛ سپس کارگردان هوشمند طبق سبک تدوین و توضیحات این ویدیو اینترو، موشن گرافیک، زوم‌ها و نکته‌ها را می‌سازد. فایل اصلی تغییر نمی‌کند.")}>
+      <textarea rows={3} dir="auto" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={t("توضیحات مخصوص این ویدیو (اختیاری)؛ مثلاً از کدام جمله موشن گرافیک تمام‌صفحه شود یا در اینترو چه نشان داده شود.")} />
       <div className="checks">
-        <Toggle value={opts.auto_zoom} onChange={(v) => setOpts({ ...opts, auto_zoom: v })} label={t("زوم خودکار روی جاهای مهم صفحه")} />
         <Toggle value={opts.subtitles} onChange={(v) => setOpts({ ...opts, subtitles: v })} label={t("زیرنویس")} />
         {face && <Toggle value={opts.script_detect} onChange={(v) => setOpts({ ...opts, script_detect: v })} label={t("وقتی از روی متن (مثلاً ChatGPT) می‌خوانم، گوینده تمام‌صفحه شود")} />}
         <Toggle value={opts.render} onChange={(v) => setOpts({ ...opts, render: v })} label={t("در پایان خروجی نهایی بساز و کیفیت را بررسی کن")} />

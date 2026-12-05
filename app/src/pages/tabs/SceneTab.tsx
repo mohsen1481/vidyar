@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FILTERS, pickFiles, post } from "../../api";
+import { FILTERS, api, engineUrl, pickFiles, post } from "../../api";
 import { fmtTime, t } from "../../i18n";
 import { useApp } from "../../store";
 import { Btn, Card, Field, Help, More, Segmented, Select, Toggle } from "../../ui";
@@ -24,8 +24,61 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
     reload();
   }
 
+  const sc = p.screen || { style: "window", radius: 26, margin: 0.04, taskbar: "auto", taskbar_auto: null };
+  const tbAuto = sc.taskbar_auto?.px || 0;
+  const setSc = (patch: any) => update((q) => { q.screen = { ...sc, ...patch }; });
+  const [prev, setPrev] = useState<string | null>(null);
+  async function showPreview() {
+    await flush();
+    setPrev(engineUrl(`/projects/${p.id}/screen-preview?t=${time.toFixed(1)}&_=${Date.now()}`));
+  }
+  const motionTitle = (sc0: any) => sc0.data?.title || sc0.data?.text || sc0.data?.name || sc0.data?.label || (sc0.data?.items || sc0.data?.steps || []).map((x: any) => (typeof x === "string" ? x : x.text)).join("، ") || sc0.type;
+  const SCENE: Record<string, string> = { title: "تیتر", keyword: "کلمه کلیدی", bullets: "لیست", compare: "مقایسه", stat: "عدد", flow: "مراحل", icon: "آیکون", timeline: "خط زمانی", quote: "نقل‌قول", tool: "معرفی ابزار", example: "نمونه از ویدیو" };
+
   return (
     <>
+      <Card title={t("ظاهر اسکرین")} help={t("اسکرین‌رکورد با گوشه‌های گرد و سایه روی پس‌زمینه برند نمایش داده می‌شود و نوار وظیفه ویندوز حذف می‌شود؛ حتی هنگام زوم.")}
+        actions={<Btn className="small" kind="ghost" onClick={showPreview}>👁 {t("پیش‌نمایش")}</Btn>}>
+        <Segmented value={sc.style} onChange={(v) => setSc({ style: v })} options={[{ value: "window", label: t("قاب گرد روی پس‌زمینه") }, { value: "full", label: t("تمام‌صفحه") }]} />
+        <Field label={t("حذف نوار پایین (تسک‌بار)")}>
+          <div className="row gap wrap">
+            <Segmented value={sc.taskbar === "auto" ? "auto" : sc.taskbar === "off" ? "off" : "manual"} onChange={(v) => setSc({ taskbar: v === "manual" ? (tbAuto || 48) : v })}
+              options={[{ value: "auto", label: t("خودکار") + (tbAuto ? ` (${tbAuto}px)` : sc.taskbar_auto ? ` (${t("پیدا نشد")})` : "") }, { value: "manual", label: t("دستی") }, { value: "off", label: t("خاموش") }]} />
+            {typeof sc.taskbar === "number" && <input className="w-auto" type="number" min={0} max={160} value={sc.taskbar} onChange={(e) => setSc({ taskbar: +e.target.value })} />}
+            <Btn className="small" kind="ghost" onClick={async () => { await flush(); await api(`/projects/${p.id}/taskbar`, { method: "POST", body: {} }); reload(); }}>↻ {t("تشخیص دوباره")}</Btn>
+          </div>
+        </Field>
+        {prev && <img className="screen-prev" src={prev} onClick={() => setPrev(null)} />}
+      </Card>
+
+      {(p.motion || []).length > 0 && (
+        <Card title={t("موشن گرافیک تمام‌صفحه")} help={t("در این بخش‌ها به‌جای تصویر، موشن گرافیکِ ساخته‌شده با کد نمایش داده می‌شود و صدای گوینده ادامه دارد. متن هر صحنه قابل ویرایش است؛ با «خروجی» دوباره ساخته می‌شود.")}>
+          {p.motion.map((seg, si) => (
+            <div key={seg.id} className="mg-seg">
+              <div className="row gap">
+                <input type="checkbox" checked={seg.enabled !== false} onChange={(e) => update((q) => { q.motion[si].enabled = e.target.checked; })} />
+                <a onClick={() => player.current?.seek(seg.s)}>{fmtTime(seg.s)}–{fmtTime(seg.e)}</a>
+                <span className="muted small grow">{seg.why}</span>
+                <button className="x" onClick={() => update((q) => { q.motion.splice(si, 1); }, true)}>✕</button>
+              </div>
+              {seg.scenes.map((sc0, k) => (
+                <div key={k} className="list-row sub">
+                  <a onClick={() => player.current?.seek(sc0.ms)}>{fmtTime(sc0.ms)}</a>
+                  <span className="tag">{t(SCENE[sc0.type] || sc0.type)}</span>
+                  {["title", "text", "name", "label"].some((f) => f in (sc0.data || {})) ? (
+                    <input dir="auto" value={sc0.data.title ?? sc0.data.text ?? sc0.data.name ?? sc0.data.label ?? ""} onChange={(e) => update((q) => {
+                      const d = q.motion[si].scenes[k].data;
+                      const f = ["title", "text", "name", "label"].find((x) => x in d)!;
+                      d[f] = e.target.value;
+                    })} />
+                  ) : <span className="grow">{motionTitle(sc0)}</span>}
+                </div>
+              ))}
+            </div>
+          ))}
+        </Card>
+      )}
+
       {face && (
         <Card title={t("چیدمان صفحه و گوینده")} help={t("صورت گوینده با OpenCV دنبال می‌شود تا همیشه وسط قاب و کامل داخل آن بماند.")}>
           <Segmented value={L.mode} onChange={(v) => update((q) => { q.layout.mode = v; })} options={[
@@ -90,19 +143,33 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
         )}
       </Card>
 
-      <Card title={t("متن روی تصویر")} help={t("تیتر یا نوار معرفی، با فونت وزیرمتن و نوشتن درست فارسی. در لحظه فعلی پخش‌کننده اضافه می‌شود.")}>
+      <Card title={t("متن، نکته‌ها و نمونه‌ها")} help={t("تیتر، نوار معرفی، نکته‌های برجسته (که کارگردان هوشمند می‌سازد) و نمونه‌های اینترو. فارسی با فونت وزیرمتن درست نوشته می‌شود.")}>
         <div className="row gap">
           <input dir="auto" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("متن…")} />
           <Btn className="small" disabled={!text} onClick={() => { update((q) => { q.overlays.push({ id: uid(), type: "text", s: time, e: time + 4, text, x: 0.5, y: 0.12, enabled: true }); }, true); setText(""); }}>{t("تیتر")}</Btn>
           <Btn className="small" disabled={!text} onClick={() => { update((q) => { q.overlays.push({ id: uid(), type: "lower_third", s: time, e: time + 5, text, x: 0.5, y: 0.84, enabled: true }); }, true); setText(""); }}>{t("نوار پایین")}</Btn>
         </div>
         <div className="list">
+          {p.overlays.filter((o) => o.type === "clip").map((o) => {
+            const i = p.overlays.indexOf(o);
+            return (
+              <div key={o.id} className="list-row">
+                <input type="checkbox" checked={o.enabled !== false} onChange={(e) => update((q) => { q.overlays[i].enabled = e.target.checked; })} />
+                <a onClick={() => player.current?.seek(o.s)}>{fmtTime(o.s)}</a>
+                <span className="tag">{t("نمونه در اینترو")}</span>
+                <input dir="auto" value={o.label || ""} onChange={(e) => update((q) => { q.overlays[i].label = e.target.value; })} />
+                <a className="small nowrap" onClick={() => player.current?.seek(o.source_s || 0)}>{t("از")} {fmtTime(o.source_s || 0)}</a>
+                <button className="x" onClick={() => update((q) => { q.overlays.splice(i, 1); })}>✕</button>
+              </div>
+            );
+          })}
           {p.overlays.filter((o) => o.text !== undefined).map((o) => {
             const i = p.overlays.indexOf(o);
             return (
               <div key={o.id} className="list-row">
                 <input type="checkbox" checked={o.enabled !== false} onChange={(e) => update((q) => { q.overlays[i].enabled = e.target.checked; })} />
                 <a onClick={() => player.current?.seek(o.s)}>{fmtTime(o.s)}</a>
+                {o.type === "keyword" && <span className="tag">{t("نکته")}</span>}
                 <input dir="auto" value={o.text} onChange={(e) => update((q) => { q.overlays[i].text = e.target.value; })} />
                 <label className="mini">{t("ثانیه")} <input type="number" step={0.5} value={+(o.e - o.s).toFixed(1)} onChange={(e) => update((q) => { q.overlays[i].e = q.overlays[i].s + Math.max(0.5, +e.target.value); })} /></label>
                 <button className="x" onClick={() => update((q) => { q.overlays.splice(i, 1); })}>✕</button>
