@@ -139,6 +139,16 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const sc = p.screen || ({} as any);
+  const isScreen = master.role === "screen" || (!face && !(master as any).face?.found);
+  const win = isScreen && sc.style === "window";
+  const tbPx = !isScreen ? 0 : sc.taskbar === "off" ? 0 : sc.taskbar === "auto" ? (sc.taskbar_auto?.px || 0) : Number(sc.taskbar) || 0;
+  const srcW = master.probe.width || 1920, srcH = master.probe.height || 1080;
+  const contentAR = srcW / Math.max(1, srcH - tbPx);
+  const mg = (p.motion || []).find((m) => m.enabled !== false && now >= m.s && now < m.e);
+  const mgScene = mg?.scenes.find((x) => now >= x.ms && now < x.me);
+  const clip = p.overlays.find((o) => o.type === "clip" && o.enabled !== false && now >= o.s && now < o.e);
+  const kw = p.overlays.find((o) => o.type === "keyword" && o.enabled !== false && now >= o.s && now < o.e);
   const pip = p.layout.pip || {};
   const pipStyle: React.CSSProperties = {
     width: `${(pip.size || 0.2) * 100}%`,
@@ -152,10 +162,14 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
 
   return (
     <div className="player">
-      <div className="stage" onClick={toggle}>
-        <div className="stage-in" style={zoom ? { transform: `scale(${zoom.z})`, transformOrigin: `${zoom.x * 100}% ${zoom.y * 100}%` } : undefined}>
-          <video ref={mv} disableRemotePlayback playsInline src={mediaUrl(master.proxy || master.path)} muted={!!audioFromFace} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} preload="auto" />
+      <div className={`stage ${win ? "win" : ""}`} onClick={toggle}>
+        <div className="stage-win" style={win ? { aspectRatio: String(contentAR), borderRadius: `${(sc.radius || 26) / 10.8}%/${(sc.radius || 26) / 10.8 * contentAR}%`, width: `min(${(1 - 2 * (sc.margin ?? 0.04)) * 100}%, ${(1 - 2 * (sc.margin ?? 0.04) * 16 / 9 * 0.9) * 100 * contentAR * 9 / 16}%)` } : undefined}>
+        <div className="stage-in" style={zoom ? { transform: `scale(${zoom.z})`, transformOrigin: `${zoom.x * 100}% ${zoom.y * 100 * srcH / Math.max(1, srcH - tbPx)}%` } : undefined}>
+          <video ref={mv} style={tbPx ? { height: `${100 * srcH / (srcH - tbPx)}%`, objectFit: "fill", objectPosition: "top" } : undefined} disableRemotePlayback playsInline src={mediaUrl(master.proxy || master.path)} muted={!!audioFromFace} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} preload="auto" />
         </div>
+        {clip && <div className="clip-flag">🎞 {clip.label || t("نمونه")}</div>}
+        </div>
+        {kw && <div className="kw-prev">{kw.text}</div>}
         {face && (
           <div className={`facecam ${faceFull ? "full" : showPip ? "pip" : "hidden"} ${mode === "side" && !faceFull ? "side" : ""}`} style={showPip ? pipStyle : undefined}>
             <video ref={fv} disableRemotePlayback playsInline src={mediaUrl(face.proxy || face.path)} muted={!audioFromFace} preload="auto" />
@@ -177,6 +191,7 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
               : cue.text}
           </div>
         )}
+        {mg && <div className="mg-prev"><span className="tag">{t("موشن گرافیک")}</span><b>{mgScene ? (mgScene.data?.title || mgScene.data?.text || mgScene.data?.name || mgScene.data?.label || (mgScene.data?.items || mgScene.data?.steps || []).map((x: any) => (typeof x === "string" ? x : x.text)).join("، ") || mgScene.type) : ""}</b><small>{t("در خروجی ساخته می‌شود")}</small></div>}
         {!playing && <div className="play-big">▶</div>}
       </div>
       <div className="controls">

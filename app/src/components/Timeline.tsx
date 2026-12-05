@@ -39,6 +39,7 @@ export default function Timeline({ p, time, onSeek, update }: {
           ))}
         </div>
         <div className="tl-row layers">
+          {(p.motion || []).filter((m) => m.enabled !== false).map((m) => <div key={m.id} className="tl-mg" style={{ left: pct(m.s), width: pct(m.e - m.s) }} title={t("موشن گرافیک")} />)}
           {p.layout.face_ranges.map((r) => <div key={r.id} className="tl-face" style={{ left: pct(r.s), width: pct(r.e - r.s) }} title={t("تصویر گوینده تمام‌صفحه")} />)}
           {p.zooms.filter((z) => z.enabled !== false).map((z) => <div key={z.id} className="tl-zoom" style={{ left: pct(z.s), width: pct(z.e - z.s) }} title={t("زوم")} />)}
           {p.overlays.filter((o) => o.enabled !== false).map((o) => <div key={o.id} className="tl-ov" style={{ left: pct(o.s), width: pct(o.e - o.s) }} title={o.text || o.type} />)}
@@ -50,6 +51,7 @@ export default function Timeline({ p, time, onSeek, update }: {
         <span><i className="lg-face" />{t("گوینده")}</span>
         <span><i className="lg-zoom" />{t("زوم")}</span>
         <span><i className="lg-ov" />{t("متن/تصویر")}</span>
+        <span><i className="lg-mg" />{t("موشن گرافیک")}</span>
       </div>
     </div>
   );
