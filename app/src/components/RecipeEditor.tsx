@@ -46,6 +46,7 @@ export default function RecipeEditor() {
       </div>
       <Toggle value={prm.sfx === "pop"} onChange={(v) => setP({ sfx: v ? "pop" : "off" })} label={t("افکت صوتی ظریف هنگام ظاهر شدن نکته‌ها (صدای ووش هرگز استفاده نمی‌شود)")} />
       <Toggle value={prm.taskbar_crop === "auto"} onChange={(v) => setP({ taskbar_crop: v ? "auto" : "off" })} label={t("حذف خودکار نوار وظیفه ویندوز از اسکرین‌رکورد")} />
+      <Toggle value={prm.open_with_face !== false} onChange={(v) => setP({ open_with_face: v })} label={t("شروع ویدیو با گوینده تمام‌صفحه تا شروع اینترو")} />
       <Toggle value={!!prm.outro} onChange={(v) => setP({ outro: v })} label={t("اوترو با گوینده تمام‌صفحه و لایک، سابسکرایب، زنگوله")} />
       <More title={t("بیشتر")}>
         <div className="grid3">

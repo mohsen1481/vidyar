@@ -113,7 +113,7 @@ export default function AiSettings() {
         {tr.engine === "local" ? (
           <Field label={t("مدل")}>
             <select value={tr.local_model} onChange={(e) => setSettings({ transcription: { local_model: e.target.value } })}>
-              {deps?.whisper.map((m: any) => <option key={m.id} value={m.id}>{m.name}{m.recommended ? " — " + t("پیش‌فرض") : ""} {m.installed ? "✓" : `(${t("دانلود نشده")})`}</option>)}
+              {deps?.whisper.map((m: any) => <option key={m.id} value={m.id}>{m.name}{m.recommended ? " — " + t("پیشنهادی برای این سیستم") : ""} {m.installed ? "✓" : `(${t("دانلود نشده")})`}</option>)}
             </select>
           </Field>
         ) : (
@@ -145,7 +145,10 @@ export default function AiSettings() {
       <Card title={t("بررسی کیفیت خروجی")} help={t("بعد از ساخت خروجی، محل همه کات‌ها، بلندی صدا، سطح موسیقی و تصویر بررسی می‌شود؛ مشکلات قابل اصلاح خودکار درست و ویدیو دوباره ساخته می‌شود.")}>
         <Toggle value={settings.qc.enabled} onChange={(v) => setSettings({ qc: { enabled: v } })} label={t("بعد از هر خروجی نهایی بررسی شود")} />
         <Toggle value={settings.qc.auto_fix} onChange={(v) => setSettings({ qc: { auto_fix: v } })} label={t("مشکلات خودکار اصلاح و دوباره رندر شود")} />
-        <Toggle value={settings.qc.use_ai} onChange={(v) => setSettings({ qc: { use_ai: v } })} label={t("هوش مصنوعی هم به کات‌ها گوش دهد و تصویر را ببیند")} />
+        <Toggle value={settings.qc.use_ai} onChange={(v) => setSettings({ qc: { use_ai: v } })} label={t("هوش مصنوعی هم به کات‌ها گوش دهد و زوم‌ها را ببیند")} />
+        <Field label={t("حداکثر دور بازبینی")}>
+          <Segmented value={String(settings.qc.rounds ?? 3)} onChange={(v) => setSettings({ qc: { rounds: +v } })} options={[{ value: "1", label: "۱" }, { value: "2", label: "۲" }, { value: "3", label: "۳" }]} />
+        </Field>
       </Card>
     </>
   );
