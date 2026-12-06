@@ -129,6 +129,48 @@ def zoom_exprs(zooms: list[tuple[float, float, float, float, float]], fps: float
     return Z, X, Y
 
 
+def _ss(u: str) -> str:
+    return f"({u}*{u}*{u}*({u}*({u}*6-15)+10))"
+
+
+def zoom_path(zooms: list[tuple[float, float, float, float, float]], fps: float, ramp: float = 0.6, chain_gap: float = 1.4):
+    """Zoom keyframes -> zoompan z/x/y expressions. Consecutive zooms (< chain_gap apart) pan directly from one target
+    to the next while staying zoomed in, like a camera operator; otherwise ease out to the full screen."""
+    if not zooms:
+        return "1", "0", "0"
+    kf: list[tuple[float, float, float, float]] = []
+    for i, (a, b, z, cx, cy) in enumerate(zooms):
+        r = min(ramp, (b - a) / 3)
+        prev = zooms[i - 1] if i else None
+        nxt = zooms[i + 1] if i + 1 < len(zooms) else None
+        if prev and a - prev[1] < chain_gap:
+            kf.append((a, prev[2], prev[3], prev[4]))       # still on the previous target
+        else:
+            kf.append((a, 1.0, 0.5, 0.5))
+        kf.append((a + r, z, cx, cy))
+        if nxt and nxt[0] - b < chain_gap:
+            kf.append((b, z, cx, cy))                       # hold until the next target, then pan
+        else:
+            kf.append((b - r, z, cx, cy))
+            kf.append((b, 1.0, 0.5, 0.5))
+    kf.sort(key=lambda k: k[0])
+    T = f"(on/{fps:.5f})"
+
+    def build(idx: int) -> str:
+        expr = {1: "1", 2: "0.5", 3: "0.5"}[idx]
+        for (t0, *v0), (t1, *v1) in reversed(list(zip(kf, kf[1:]))):
+            a0, a1 = v0[idx - 1], v1[idx - 1]
+            if t1 - t0 < 1e-3:
+                continue
+            seg = f"{a0:.4f}" if abs(a1 - a0) < 1e-6 else f"({a0:.4f}+({a1 - a0:.4f})*{_ss(f'clip(({T}-{t0:.3f})/{t1 - t0:.3f},0,1)')})"
+            expr = f"if(between({T},{t0:.3f},{t1:.3f}),{seg},{expr})"
+        return expr
+    Z, PX, PY = build(1), build(2), build(3)
+    X = f"max(0,min(iw-iw/zoom,({PX})*iw-iw/zoom/2))"
+    Y = f"max(0,min(ih-ih/zoom,({PY})*ih-ih/zoom/2))"
+    return Z, X, Y
+
+
 class Graph:
     def __init__(self):
         self.inputs: list[list[str]] = []
@@ -179,17 +221,34 @@ def outro_range(p: dict, total: float, tm: TimeMap | None = None) -> tuple[float
     return (round(total - secs, 3), total)
 
 
+BELL_NAME = ("bell", "زنگ", "ding", "notif", "notification", "اعلان")
+
+
 def music_path(p: dict) -> str | None:
+    """Background music: the project's chosen file, otherwise any music file the user added to the project,
+    otherwise the brand-kit music."""
     m = p.get("music", {})
+    if not m.get("enabled", True):
+        return None
     if m.get("asset"):
         asset = next((x for x in p.get("assets", []) if x["id"] == m["asset"]), None)
         if asset and Path(asset["path"]).exists():
             return asset["path"]
-    if m.get("enabled", True):
-        bm = config.get("brand.music") or ""
-        if bm and Path(bm).exists():
-            return bm
+    for a in p.get("assets", []):
+        if a.get("kind") == "audio" and Path(a["path"]).exists() and not any(k in a["name"].lower() for k in BELL_NAME):
+            return a["path"]
+    bm = config.get("brand.music") or ""
+    if bm and Path(bm).exists():
+        return bm
     return None
+
+
+def bell_path(p: dict) -> str | None:
+    for a in p.get("assets", []):
+        if a.get("kind") == "audio" and Path(a["path"]).exists() and any(k in a["name"].lower() for k in BELL_NAME):
+            return a["path"]
+    bell = config.get("brand.bell_sound") or ""
+    return bell if bell and Path(bell).exists() else None
 
 
 def build_audio(p: dict, keep: list[tuple[float, float]], work: Path, job, out_dur: float,
@@ -218,9 +277,7 @@ def build_audio(p: dict, keep: list[tuple[float, float]], work: Path, job, out_d
     enhance_voice(cut, enh, a, job.sub(0.1, 0.18), out_dur)
     sfx = []
     if outro_info:
-        bell = config.get("brand.bell_sound") or ""
-        if not (bell and Path(bell).exists()):
-            bell = str(synth_bell(work / "bell_default.wav"))
+        bell = bell_path(p) or str(synth_bell(work / "bell_default.wav"))
         sfx.append((bell, outro_start + float(outro_info["bell_at"]), -6.0))
     if pops:  # subtle "pop" when a highlight appears (never a whoosh)
         pop = str(synth_pop(work / "pop.wav"))
@@ -252,7 +309,7 @@ def build_text_layers(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int,
     tdir = work / "texts"
     tdir.mkdir(exist_ok=True)
     for k, ov in enumerate(p.get("overlays", [])):
-        if ov.get("type") not in ("text", "lower_third", "callout") or not ov.get("enabled", True) or not ov.get("text"):
+        if ov.get("type") not in ("text", "lower_third") or not ov.get("enabled", True) or not ov.get("text"):
             continue
         rs = tm.range_to_out(float(ov["s"]), float(ov["e"]))
         if not rs:
@@ -372,7 +429,12 @@ def build_motion(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int, fps:
         key = hashlib.sha1(_json.dumps([scenes, W, H, fps, round(dur, 3), brand.get("colors")], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
         mp4 = work / "motion" / f"mg_{key}.mp4"
         if not mp4.exists():
-            motion.render_segment(scenes, dur, W, H, fps, brand, mp4, src=m["path"],
+            seg_words = []
+            for w in (p.get("transcript") or {}).get("words", []):
+                o = tm.to_out((w["s"] + w["e"]) / 2)
+                if o is not None and a - 0.2 <= o <= b:
+                    seg_words.append({"w": w["w"], "s": tm.to_out_clamped(w["s"]) - a, "e": tm.to_out_clamped(w["e"]) - a})
+            motion.render_segment(scenes, dur, W, H, fps, brand, mp4, src=m["path"], words=seg_words,
                                   progress=job.sub(k / len(segs), (k + 1) / len(segs)) if job else None)
         i = g.add_input(["-i", str(mp4)])
         lbl, out = g.label("mg"), g.label("lay")
@@ -381,6 +443,35 @@ def build_motion(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int, fps:
         g.chain(f"[{base}][{lbl}]overlay=0:0:format=auto:eof_action=pass:enable='between(t,{a:.3f},{b:.3f})'[{out}]")
         base = out
     return base
+
+
+def build_callouts(p: dict, g: Graph, base: str, tm: TimeMap, W: int, H: int, fps: float, work: Path) -> str:
+    """Important words in stylish boxes beside the presenter (one transparent overlay video for all of them)."""
+    import hashlib
+    import json as _json
+    brand = config.load_settings()["brand"]
+    items = []
+    for ov in p.get("overlays", []):
+        if ov.get("type") != "callout" or not ov.get("enabled", True) or not ov.get("text"):
+            continue
+        rs = tm.range_to_out(float(ov["s"]), float(ov["e"]))
+        if rs:
+            items.append({"s": rs[0][0], "e": max(rs[-1][1], rs[0][0] + 1.6), "text": ov["text"], "style": ov.get("style"),
+                          "x": float(ov.get("x", 0.78)), "y": float(ov.get("y", 0.3))})
+    if not items:
+        return base
+    t0 = max(0.0, min(i["s"] for i in items) - 0.1)
+    t1 = max(i["e"] for i in items) + 0.1
+    rel = [dict(i, s=i["s"] - t0, e=i["e"] - t0) for i in items]
+    key = hashlib.sha1(_json.dumps([rel, W, H, fps, brand.get("colors")], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+    mov = work / "motion" / f"co_{key}.mov"
+    if not mov.exists():
+        motion.render_callouts(rel, t1 - t0, W, H, fps, brand, mov)
+    i = g.add_input(["-i", str(mov)])
+    lbl, out = g.label("co"), g.label("lay")
+    g.chain(f"[{i}:v]format=rgba,setpts=PTS-STARTPTS+{t0:.3f}/TB[{lbl}]")
+    g.chain(f"[{base}][{lbl}]overlay=0:0:format=auto:eof_action=pass:enable='between(t,{t0:.3f},{t1:.3f})'[{out}]")
+    return out
 
 
 def face_crop(g: Graph, lbl_in: str, face: dict, tw: int, th: int, plan_args: dict, work: Path, name: str) -> str:
@@ -442,8 +533,13 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
     zs.sort()
     merged = []
     for z in zs:
-        if merged and z[0] < merged[-1][1]:
-            continue
+        if merged and z[0] < merged[-1][1] - 0.02:
+            # overlapping after cuts: keep the later one from where the previous ends (the camera pans across)
+            if z[1] - merged[-1][1] < 1.0:
+                continue
+            z = (merged[-1][1],) + tuple(z[1:])
+        elif merged and z[0] < merged[-1][1]:
+            z = (merged[-1][1],) + tuple(z[1:])
         merged.append(z)
     geo["zooms_out"] = merged
     # Zoom is computed on a 2x supersampled picture taken straight from the source (detail kept, and zoompan's
@@ -460,7 +556,7 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
                 f"pad={W * ss}:{H * ss}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[{scr}]")
     base = scr
     if merged:
-        Z, X, Y = zoom_exprs(merged, fps, ramp=0.6)
+        Z, X, Y = zoom_path(merged, fps, ramp=0.6)
         zl = g.label("zm")
         ow_, oh_ = (ww, wh) if window else (W, H)
         g.chain(f"[{base}]zoompan=z='{Z}':x='{X}':y='{Y}':d=1:s={ow_}x{oh_}:fps={fps:.5f}[{zl}]")
@@ -605,6 +701,7 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
     base = build_text_layers(p, g, base, tm, W, H, fps, work)
     base = build_keywords(p, g, base, tm, W, H, fps, work, geo)
     base = build_motion(p, g, base, tm, W, H, fps, work, job.sub(0, 0.6) if job else None)
+    base = build_callouts(p, g, base, tm, W, H, fps, work)
     base = build_subtitles(p, g, base, tm, W, H, fps, work, job.sub(0.6, 1) if job else None)
 
     if outro_rng and outro_info:

@@ -65,6 +65,11 @@ def _local_model(model_id: str, device: str):
     return m, device
 
 
+def default_model() -> str:
+    from . import hardware
+    return config.get("transcription.local_model") or catalog.recommended_whisper(hardware.detect())
+
+
 def transcribe_local(wav16k: Path, duration: float, progress=None, language: str = "fa", model_id: str = "",
                      vocabulary: str = "", device: str = "auto") -> dict:
     model_id = model_id or catalog.recommended_whisper(hardware.detect())
@@ -80,19 +85,64 @@ def transcribe_local(wav16k: Path, duration: float, progress=None, language: str
     verbatim = {"fa": "خب، اِ… اوم… یعنی، اِم… من، من می‌خوام… می‌خوام بگم که…",
                 "en": "Um, so, uh… I, I mean… the, the thing is…"}.get(language or "", "")
     prompt = " ".join(x for x in (verbatim, vocab) if x) or None
-    segments, info = model.transcribe(
-        str(wav16k), language=lang, word_timestamps=True, vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 300},
-        initial_prompt=prompt, condition_on_previous_text=False, beam_size=5,
-        hotwords=vocab, hallucination_silence_threshold=1.5,
-    )
+    import numpy as np
+    import soundfile as sf
+    from .audio import speech_regions
+    x, sr = sf.read(str(wav16k), dtype="float32")
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    # Long-form decoding can silently drop a whole 30 s window. Transcribe speech in independent chunks
+    # (cut at pauses, <= 24 s) and re-transcribe any stretch of speech that still produced no words.
+    regs, _ = speech_regions(x)
+    chunks = _chunks(regs, len(x) / sr)
+    kw = dict(language=lang, word_timestamps=True, vad_filter=False, initial_prompt=prompt, condition_on_previous_text=False,
+              beam_size=5, hotwords=vocab)
     words: list[dict] = []
-    for seg in segments:
+    det_lang = None
+    for k, (a, b) in enumerate(chunks):
+        seg = x[int(a * sr): int(b * sr)]
+        segments, info = model.transcribe(seg, **kw)
+        det_lang = det_lang or info.language
+        for sg in segments:
+            for w in sg.words or []:
+                if w.end - w.start > 0 and w.start < (b - a) + 0.05:
+                    words.append({"w": w.word, "s": a + w.start, "e": a + w.end, "p": round(w.probability, 3)})
         if progress:
-            progress.update(min(0.99, seg.end / max(1.0, duration)), f"متن‌نویسی ({used.upper()}) {int(seg.end // 60)}:{int(seg.end % 60):02d}")
-        for w in seg.words or []:
-            words.append({"w": w.word, "s": w.start, "e": w.end, "p": round(w.probability, 3)})
-    return _finish(words, info.language or language, f"local:{model_id}:{used}")
+            progress.update(min(0.95, b / max(1.0, duration)), f"متن‌نویسی ({used.upper()}) {int(b // 60)}:{int(b % 60):02d}")
+    # recovery: speech with no words (dropped by the decoder)
+    words.sort(key=lambda w: w["s"])
+    for a, b in regs:
+        if b - a < 0.6 or any(w["e"] > a + 0.05 and w["s"] < b - 0.05 for w in words):
+            continue
+        pa, pb = max(0.0, a - 0.3), min(len(x) / sr, b + 0.3)
+        segments, _ = model.transcribe(x[int(pa * sr): int(pb * sr)], **kw)
+        for sg in segments:
+            for w in sg.words or []:
+                words.append({"w": w.word, "s": pa + w.start, "e": pa + w.end, "p": round(w.probability, 3), "recovered": True})
+    words.sort(key=lambda w: w["s"])
+    info_lang = det_lang or language
+    return _finish(words, info_lang, f"local:{model_id}:{used}")
+
+
+def _chunks(regs: list[tuple[float, float]], total: float, max_len: float = 24.0) -> list[tuple[float, float]]:
+    """Group speech regions into chunks <= max_len seconds, cut in the middle of pauses."""
+    if not regs:
+        return [(0.0, total)] if total > 0 else []
+    out, a, last = [], max(0.0, regs[0][0] - 0.3), regs[0][1]
+    for s, e in regs[1:]:
+        if e - a > max_len:
+            mid = (last + s) / 2
+            out.append((a, mid))
+            a = mid
+        last = e
+    out.append((a, min(total, last + 0.4)))
+    fixed = []
+    for s, e in out:  # a single region longer than max_len: split evenly
+        n = int((e - s) // 29) + 1
+        step = (e - s) / n
+        fixed += [(s + k * step, s + (k + 1) * step) for k in range(n)]
+    return fixed
+
 
 
 # ---------------------------------------------------------------- API

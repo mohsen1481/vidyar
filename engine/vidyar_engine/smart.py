@@ -51,7 +51,7 @@ def _output_sentences(p: dict) -> tuple[list[dict], cutter.TimeMap]:
     out = []
     for i, ws in enumerate(sents):
         out.append({"i": i, "s": ws[0]["s"], "e": ws[-1]["e"], "os": tm.to_out_clamped(ws[0]["s"]),
-                    "oe": tm.to_out_clamped(ws[-1]["e"]), "text": normalize(" ".join(w["w"] for w in ws))})
+                    "oe": tm.to_out_clamped(ws[-1]["e"]), "text": normalize(" ".join(w["w"] for w in ws)), "words": ws})
     return out, tm
 
 
@@ -156,58 +156,49 @@ def detect_script_reading(p: dict, job, ref_time: float | None = None, use_ai: b
 
 # ---------------------------------------------------------------- auto zoom (Screen Studio style)
 
-def auto_zoom(p: dict, job, max_per_min: float = 2.0, zoom: float = 1.7) -> dict:
-    """Zoom in where on-screen activity (typing, clicking, cursor) concentrates in a small area."""
+def screen_activity(p: dict, job=None) -> dict:
+    from . import activity, screen
+    m = project.master(p)
+    info = m["probe"]
+    return activity.analyze(m["path"], info["duration"], info.get("width", 1920), info.get("height", 1080),
+                            screen.taskbar_px(p, info.get("height", 1080)),
+                            project.cache_dir(p["id"]) / f"activity_{m['id']}.json", job)
+
+
+def auto_zoom(p: dict, job, max_per_min: float = 1.5, zoom: float = 2.0) -> dict:
+    """Zoom where something on screen really changes (typing, a click result, a menu) - like Screen Studio.
+    The moving cursor and playing videos never trigger a zoom."""
+    from . import activity
     m = project.master(p)
     if m.get("role") == "face":
         return p
-    dur = m["probe"]["duration"]
-    W, H = 256, 144
-    prev = None
-    acts: list[tuple[float, float, float, float]] = []  # t, cx, cy, area
-    for t, fr in graphics.stream_frames(m["path"], 4, W, H, gray=True, progress=job):
-        if prev is not None:
-            d = np.abs(fr.astype(np.int16) - prev.astype(np.int16)) > 18
-            area = d.mean()
-            if 0.0025 < area < 0.12:  # tiny changes = mouse cursor only -> not a zoom reason
-                ys, xs = np.nonzero(d)
-                acts.append((t, xs.mean() / W, ys.mean() / H, (xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1) / (W * H)))
-            else:
-                acts.append((t, -1, -1, area))
-        prev = fr
-        if int(t * 4) % 240 == 0:
-            job.update(min(0.95, t / dur), "پیدا کردن جاهای مناسب برای زوم")
-    zooms = []
-    i = 0
-    min_gap = 60.0 / max_per_min
-    last_end = -1e9
+    act = screen_activity(p, job)
     removed = [(r["s"], r["e"]) for r in p.get("cuts", {}).get("removals", []) if r.get("enabled", True)]
-    while i < len(acts):
-        t0 = acts[i][0]
-        win = [a for a in acts[i:i + 12] if a[1] >= 0]  # ~3 s
-        if len(win) >= 7:
-            xs = np.array([a[1] for a in win])
-            ys = np.array([a[2] for a in win])
-            bbox = max(a[3] for a in win)
-            around = [a for a in acts[max(0, i - 40):i + 52] if a[1] >= 0]
-            near = [a for a in around if abs(a[1] - float(np.median(xs))) < 0.15 and abs(a[2] - float(np.median(ys))) < 0.15]
-            playback = len(near) > 0.85 * max(1, len(acts[max(0, i - 40):i + 52]))  # a video playing on screen
-            if xs.std() < 0.08 and ys.std() < 0.08 and bbox < 0.15 and t0 - last_end > min_gap and not playback:
-                # extend while activity stays around this point
-                cx, cy = float(np.median(xs)), float(np.median(ys))
-                j = i + 12
-                while j < len(acts) and (acts[j][1] < 0 or (abs(acts[j][1] - cx) < 0.15 and abs(acts[j][2] - cy) < 0.15)) \
-                        and acts[j][0] - t0 < 9:
-                    j += 1
-                s, e = max(0, t0 - 0.4), min(dur, acts[min(j, len(acts) - 1)][0] + 0.6)
-                if not any(a <= s and e <= b for a, b in removed) and e - s >= 2.0:
-                    zooms.append({"id": _uid(), "s": round(s, 2), "e": round(e, 2), "x": round(cx, 3), "y": round(cy, 3),
-                                  "z": zoom, "auto": True, "enabled": True})
-                    last_end = e
-                i = j
+    zones = sorted(act["zones"], key=lambda z: -z["score"])
+    dur = m["probe"]["duration"]
+    cap = max(1, int(round(dur / 60 * max_per_min)))
+    chosen = []
+    for z in zones:
+        s, e = max(0.0, z["t0"] - 0.7), min(dur, max(z["t1"] + 0.9, z["t0"] + 2.6))
+        e = min(e, s + 8.0)
+        clash = [c for c in chosen if not (e <= c["s"] or s >= c["e"])]
+        if clash:  # back-to-back actions: trim to touch the neighbour (the render pans directly between them)
+            c = clash[0]
+            if len(clash) > 1 or min(e, c["e"]) - max(s, c["s"]) > 1.5:
                 continue
-        i += 4
-    p["zooms"] = [z for z in p.get("zooms", []) if not z.get("auto")] + zooms
+            if s < c["s"]:
+                e = c["s"]
+            else:
+                s = c["e"]
+            if e - s < 1.6:
+                continue
+        if any(a <= s and e <= b for a, b in removed):
+            continue
+        zz = activity.zoom_for(z, zoom)
+        chosen.append({"id": _uid(), "s": round(s, 2), "e": round(e, 2), **zz, "auto": True, "enabled": True})
+        if len(chosen) >= cap:
+            break
+    p["zooms"] = [z for z in p.get("zooms", []) if not z.get("auto")] + sorted(chosen, key=lambda z: z["s"])
     project.save(p, snapshot=True)
     return p
 

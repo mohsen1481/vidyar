@@ -23,6 +23,12 @@ like one clean, natural delivery. Remove: failed/abandoned takes (keep only the 
 starts, words said wrong and immediately corrected, stutters, hesitation fillers (اِ، اوم، امم، هوم...), and
 asides to himself (e.g. "wait", "let me do that again", "کات", "دوباره بگم"). NEVER remove content that is
 said only once, never rephrase, never reorder, keep explanations complete. If unsure, keep.
+Typical patterns (remove the part in [brackets]):
+  "[امروز می‌خوام درباره‌ی] امروز می‌خوام درباره‌ی مدل جدید صحبت کنم"      abandoned start, repeated
+  "روی دکمه [ثبت، نه ببخشید،] ورود کلیک می‌کنیم"                              wrong word + its correction
+  "این مدل [سه برابر، یعنی] دو برابر سریع‌تره"                                wrong number corrected
+  "[من، من] من فکر می‌کنم"   "[اِم] قیمتش"   "[یه لحظه صبر کن] خب"               stutter, filler, aside
+The transcript is from speech recognition: words can be misspelled; judge by meaning and similarity.
 Answer ONLY with JSON."""
 
 
@@ -54,6 +60,50 @@ def has_later_version(words: list[dict], a: int, b: int) -> bool:
     return SequenceMatcher(None, seg, after[: len(seg) + 30]).ratio() > 0.55
 
 
+def _audio_chunk(p: dict, t0: float, t1: float) -> tuple[bytes, str] | None:
+    """The chunk's voice as compact mp3 so an audio-capable model can HEAR slips the transcript smooths over."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from . import project as project_mod
+    from .ffmpeg_utils import ffmpeg_path, popen_kwargs
+    try:
+        cache = project_mod.cache_dir(p["id"])
+        src = next(iter(sorted(cache.glob("a16_*.wav"))), None)
+        if src is None:
+            return None
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "c.mp3"
+            subprocess.run([ffmpeg_path(), "-v", "error", "-y", "-ss", f"{t0:.2f}", "-t", f"{t1 - t0:.2f}", "-i", str(src), "-ac", "1",
+                            "-b:a", "40k", str(out)], check=True, **popen_kwargs())
+            return out.read_bytes(), "mp3"
+    except Exception as e:  # noqa: BLE001
+        log.info("no audio for cut review: %s", e)
+        return None
+
+
+def _fix_range(words: list[dict], a: int, b: int, quote: str) -> tuple[int, int]:
+    """Models often get indices slightly wrong; the quoted text decides. Search near (a,b) for the best match."""
+    q = [compare_key(t) for t in (quote or "").split() if compare_key(t)]
+    if not q:
+        return a, b
+    keys = [compare_key(w["w"]) for w in words]
+    n = len(q)
+
+    def score(i: int) -> float:
+        seg = " ".join(keys[i:i + n])
+        return SequenceMatcher(None, seg, " ".join(q)).ratio()
+    best, bi = score(a) if a + n <= len(words) else 0, a
+    for i in range(max(0, a - 8), min(len(words) - n + 1, a + 9)):
+        sc = score(i) - abs(i - a) * 0.004
+        if sc > best + 0.02:
+            best, bi = sc, i
+    if best >= 0.6:
+        return bi, bi + n - 1
+    return a, b
+
+
 def review(p: dict, job, chunk_words: int | None = None) -> dict:
     conf = llm_mod.configured()
     if not conf.get("ok"):
@@ -77,24 +127,31 @@ def review(p: dict, job, chunk_words: int | None = None) -> dict:
     if cur and (not chunks or cur[-1] != chunks[-1][-1]):
         chunks.append(cur)
     decided: dict[int, str] = {}
+    failed: list[tuple[int, int]] = []
     for ci, ch in enumerate(chunks):
         job.update(ci / max(1, len(chunks)), f"هوش مصنوعی متن را برای کات می‌خواند ({ci + 1}/{len(chunks)})")
         lines = []
         for a, b in ch:
             gap = words[a]["s"] - words[a - 1]["e"] if a else 0
-            mark = "*" if all(rem[a:b + 1]) else ("~" if any(rem[a:b + 1]) else " ")
-            lines.append(f"{mark} w{a}-w{b} (+{gap:.1f}s) " + " ".join(w["w"] for w in words[a:b + 1]))
-        user = ("Transcript phrases. Format: mark, word-index range, pause before the phrase, text. Mark '*' = the "
-                "automatic detector wants to remove it, '~' = partly. The k-th word of phrase wA-wB has index A+k.\n"
-                "Return the FINAL list of word ranges to remove (confirm, extend, shorten or reject the automatic "
-                "suggestions). JSON: {\"remove\":[{\"from\":wordIndex,\"to\":wordIndex,\"reason\":\"retake|false_start|"
-                "correction|stutter|filler|aside\"}],\"keep_suggested\":[wordIndex,...]}\n\n" + "\n".join(lines))
+            toks = []
+            for i in range(a, b + 1):
+                toks.append(f"{i}:{words[i]['w']}" + ("*" if rem[i] else ""))
+            lines.append(f"(+{gap:.1f}s) " + " ".join(toks))
+        lo, hi = ch[0][0], ch[-1][1]
+        audio = _audio_chunk(p, max(0.0, words[lo]["s"] - 0.3), words[hi]["e"] + 0.3) if conf.get("caps", {}).get("audio") else None
+        user = ("Transcript, one phrase per line: pause before the phrase, then index:word. A word marked * is suggested for "
+                "removal by an automatic detector (it can be wrong both ways).\n"
+                + ("The audio of this part is attached: LISTEN for slips, wrong words and corrections the transcript may hide.\n"
+                   if audio else "")
+                + "Return the FINAL list of word ranges to remove; quote the removed words exactly as written. "
+                "JSON: {\"remove\":[{\"from\":index,\"to\":index,\"text\":\"the removed words\",\"reason\":\"retake|false_start|"
+                "correction|stutter|filler|aside\"}],\"keep_suggested\":[index,...]}\n\n" + "\n".join(lines))
         try:
-            res = client.chat_json(SYS, user, max_tokens=3000)
+            res = client.chat_json(SYS, user, max_tokens=3000, audios=[audio] if audio else None)
         except UserError as e:
             log.warning("cut review chunk failed: %s", e)
+            failed.append((lo, hi))
             continue
-        lo, hi = ch[0][0], ch[-1][1]
         budget = max(4, int((hi - lo + 1) * 0.35))
         used = 0
         for r in (res.get("remove") or []) if isinstance(res, dict) else []:
@@ -104,6 +161,7 @@ def review(p: dict, job, chunk_words: int | None = None) -> dict:
                 continue
             if b < a:
                 a, b = b, a
+            a, b = _fix_range(words, a, b, str(r.get("text", "")))
             if a < lo or b > hi or b - a > 120:
                 continue
             reason = str(r.get("reason", "retake"))[:20]
@@ -121,7 +179,10 @@ def review(p: dict, job, chunk_words: int | None = None) -> dict:
                 continue
             if lo <= k <= hi and k not in decided:
                 decided[k] = "keep"
-    keep_old = [r for r in removals if r.get("reason") not in ("retake", "stutter", "filler")]
+    def in_failed(r: dict) -> bool:
+        return any(words[a]["s"] - 0.5 <= r["s"] <= words[b]["e"] + 0.5 for a, b in failed)
+    # the AI is final for word-level edits; silence cuts, filler islands (no words) and chunks it could not read stay
+    keep_old = [r for r in removals if r.get("reason") not in ("retake", "stutter", "filler") or r.get("island") or in_failed(r)]
     ai_ranges = []
     i = 0
     while i < len(words):

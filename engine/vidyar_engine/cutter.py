@@ -5,12 +5,16 @@ an `enabled` flag the user can toggle. Keep ranges are derived from enabled remo
 """
 from __future__ import annotations
 
+import logging
+import re
 import uuid
 from difflib import SequenceMatcher
 
 import numpy as np
 
 from .persian import compare_key, is_filler
+
+log = logging.getLogger("vidyar.cutter")
 
 AGGR = {
     "gentle": {"silence_min": 0.9, "keep_pause": 0.35, "retake_sim": 0.82},
@@ -23,76 +27,161 @@ def _rid() -> str:
     return uuid.uuid4().hex[:8]
 
 
-def _phrases(words: list[dict], gap: float = 0.45) -> list[list[int]]:
-    """Split word indices into phrases at pauses or sentence punctuation."""
-    out: list[list[int]] = []
-    cur: list[int] = []
-    for i, w in enumerate(words):
-        if cur and (w["s"] - words[cur[-1]]["e"] > gap):
-            out.append(cur)
-            cur = []
-        cur.append(i)
-        if w["w"].endswith((".", "؟", "?", "!")):
-            out.append(cur)
-            cur = []
-    if cur:
-        out.append(cur)
+STOP = {"و", "که", "از", "به", "با", "در", "را", "رو", "این", "اون", "آن", "یه", "یک", "من", "تو", "ما", "هم", "می", "یا", "تا",
+        "برای", "اگه", "اگر", "the", "a", "an", "to", "of", "and", "in", "is", "it", "we", "i", "you", "so", "this", "that"}
+EMPHASIS = {"خیلی", "کلی", "نه", "آره", "بله", "واقعا", "واقعاً", "حتما", "حتماً", "دقیقا", "دقیقاً", "very", "really", "no", "yes"}
+STANDALONE = {"سلام", "خب", "خوب", "بله", "آره", "نه", "مرسی", "ممنون", "باشه", "اوکی", "ok", "okay", "خداحافظ", "خدانگهدار",
+              "hello", "hi", "yes", "no", "so", "well", "now", "next", "دوستان", "عزیزان"}
+
+
+def _k(w: dict) -> str:
+    return compare_key(w["w"])
+
+
+def _same(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 3 and len(b) >= 3 and (a.startswith(b) or b.startswith(a)):
+        return True
+    return len(a) >= 3 and SequenceMatcher(None, a, b).ratio() >= 0.75
+
+
+def pause_between(env: np.ndarray, hop: float, t0: float, t1: float) -> float:
+    """Longest low-energy run (seconds) between two times, from the audio itself (Whisper gaps are unreliable)."""
+    if env is None or not len(env) or t1 <= t0:
+        return max(0.0, t1 - t0)
+    a, b = max(0, int(t0 / hop)), min(len(env), int(t1 / hop) + 1)
+    if b - a < 2:
+        return 0.0
+    floor = _floor(env)
+    seg = env[a:b] < floor
+    best = cur = 0
+    for v in seg:
+        cur = cur + 1 if v else 0
+        best = max(best, cur)
+    return best * hop
+
+
+_FLOOR_CACHE: dict = {}
+
+
+def _floor(env: np.ndarray) -> float:
+    key = (id(env), len(env))
+    if key not in _FLOOR_CACHE:
+        lo, hi = float(np.percentile(env, 10)), float(np.percentile(env, 80))
+        _FLOOR_CACHE.clear()
+        _FLOOR_CACHE[key] = lo + max(6.0, (hi - lo) * 0.25)
+    return _FLOOR_CACHE[key]
+
+
+def _pause_before(words, i, env, hop) -> float:
+    if i == 0:
+        return 9.0
+    prev = words[i - 1]
+    return max(pause_between(env, hop, (prev["s"] + prev["e"]) / 2, (words[i]["s"] + words[i]["e"]) / 2), words[i]["s"] - prev["e"] if env is None else 0.0)
+
+
+def detect_retakes(words: list[dict], env: np.ndarray | None = None, hop: float = 0.01, max_span: int = 30,
+                   max_seconds: float = 25.0) -> list[dict]:
+    """Restart detection, independent of punctuation and phrase segmentation.
+
+    A retake is: at word i the speaker starts something, stops, then at word j (> i) starts again with the same
+    words. We look for j where words[j:j+k] repeats words[i:i+k] (k >= 2, fuzzy per word) and require:
+      * the earlier attempt is short relative to the repeat (span j-i <= k + 6): an abandoned or redone take,
+        not two different sentences that share a few words;
+      * the restart at j comes after an audible pause (>= 0.2 s) or the attempt is a complete repeat;
+      * the attempt starts at a clause start (pause before i or after punctuation) or right after the previous kept word;
+      * a stop-word-only match needs k >= 3.
+    The earlier attempt [i, j) is removed; the last take is always kept.
+    """
+    keys = [_k(w) for w in words]
+    n = len(words)
+    out = []
+    i = 0
+    while i < n - 2:
+        found = None
+        for j in range(i + 1, min(n, i + max_span + 1)):
+            if words[j]["s"] - words[i]["s"] > max_seconds:
+                break
+            if not _same(keys[i], keys[j]):
+                continue
+            k = 0
+            while j + k < n and i + k < j and _same(keys[i + k], keys[j + k]):
+                k += 1
+            if k < 2:
+                continue
+            content = [keys[i + q] for q in range(k) if keys[i + q] not in STOP]
+            if not content and k < 3:
+                continue
+            if all(kk in EMPHASIS for kk in keys[i:j]):
+                continue
+            span = j - i
+            if span > k + 6:
+                continue
+            gap = _pause_before(words, j, env, hop)
+            clause = i == 0 or words[i - 1]["w"].rstrip().endswith((".", "،", ",", "؟", "?", "!", "…")) or _pause_before(words, i, env, hop) >= 0.2
+            full_repeat = span == k and k >= 3
+            if (gap >= 0.2 or full_repeat) and (clause or span <= 3):
+                found = (j, k)
+                break
+        if found:
+            j, k = found
+            out.append({"s": words[i]["s"], "e": words[j]["s"], "reason": "retake", "wi": i, "wj": j,
+                        "text": " ".join(w["w"] for w in words[i:j])})
+            i = j
+        else:
+            i += 1
     return out
 
 
-def _text(words: list[dict], idx: list[int]) -> str:
-    return " ".join(compare_key(words[i]["w"]) for i in idx).strip()
-
-
-def detect_retakes(words: list[dict], sim_thr: float = 0.74, lookahead_s: float = 30.0) -> list[dict]:
-    """A phrase that is (mostly) repeated by one of the next phrases is a failed take."""
-    phrases = _phrases(words)
-    removals = []
-    for pi, ph in enumerate(phrases):
-        a = _text(words, ph)
-        if len(a.split()) < 2:
-            continue
-        t_end = words[ph[-1]]["e"]
-        for qj in range(pi + 1, min(len(phrases), pi + 5)):
-            q = phrases[qj]
-            if words[q[0]]["s"] - t_end > lookahead_s:
-                break
-            b_full = _text(words, q)
-            # compare with the beginning of the later phrase (restarts begin the same way)
-            b = " ".join(b_full.split()[: max(len(a.split()) + 2, 3)])
-            sim = SequenceMatcher(None, a, b).ratio()
-            prefix = b_full.startswith(a) and len(a) >= 6
-            if sim >= sim_thr or prefix:
-                # remove this phrase and anything between it and the repeat
-                s = words[ph[0]]["s"]
-                e = words[q[0]]["s"]
-                removals.append({"s": s, "e": e, "reason": "retake",
-                                 "text": " ".join(words[i]["w"] for i in ph)})
-                break
-    return removals
-
-
-def detect_stutters(words: list[dict]) -> list[dict]:
+def detect_stutters(words: list[dict], env: np.ndarray | None = None, hop: float = 0.01) -> list[dict]:
+    """Repeated single words that are an audible restart ("من، من فکر می‌کنم"), never emphasis ("خیلی خیلی")."""
     out = []
     for i in range(len(words) - 1):
-        a, b = compare_key(words[i]["w"]), compare_key(words[i + 1]["w"])
-        if a and a == b and len(a) >= 2 and words[i + 1]["s"] - words[i]["e"] < 0.6:
+        a, b = _k(words[i]), _k(words[i + 1])
+        if not a or a in EMPHASIS:
+            continue
+        gap = _pause_before(words, i + 1, env, hop)
+        if a == b and gap >= 0.15:
             out.append({"s": words[i]["s"], "e": words[i + 1]["s"], "reason": "stutter", "text": words[i]["w"]})
-        elif a and len(a) >= 2 and b.startswith(a) and len(b) > len(a) + 1 and words[i]["e"] - words[i]["s"] < 0.35 \
-                and words[i + 1]["s"] - words[i]["e"] < 0.4:
+        elif len(a) >= 2 and len(b) > len(a) + 1 and b.startswith(a) and words[i]["e"] - words[i]["s"] < 0.35 and gap >= 0.12:
             out.append({"s": words[i]["s"], "e": words[i + 1]["s"], "reason": "stutter", "text": words[i]["w"]})
     return out
 
 
-def detect_fillers(words: list[dict], lang: str) -> list[dict]:
+def detect_fillers(words: list[dict], lang: str, env: np.ndarray | None = None, hop: float = 0.01,
+                   speech: list[tuple[float, float]] | None = None) -> list[dict]:
+    """Fillers are isolated short sounds: a token from the filler list, or a short speech island with at most one
+    transcribed token that is not a meaningful standalone word. A filler-looking token glued to its neighbours
+    (e.g. Whisper writing «امروز» as «ام روز») is never removed."""
     out = []
     for i, w in enumerate(words):
-        if is_filler(w["w"], lang):
-            prev_e = words[i - 1]["e"] if i else w["s"] - 0.2
-            nxt_s = words[i + 1]["s"] if i + 1 < len(words) else w["e"] + 0.2
-            s = max(prev_e, w["s"] - 0.04)
-            e = min(nxt_s, w["e"] + 0.04)
-            out.append({"s": s, "e": e, "reason": "filler", "text": w["w"]})
+        if not is_filler(w["w"], lang):
+            continue
+        before = _pause_before(words, i, env, hop)
+        after = _pause_before(words, i + 1, env, hop) if i + 1 < len(words) else 9.0
+        if before < 0.15 or after < 0.15:
+            continue
+        prev_e = words[i - 1]["e"] if i else w["s"] - 0.2
+        nxt_s = words[i + 1]["s"] if i + 1 < len(words) else w["e"] + 0.2
+        out.append({"s": max(prev_e, w["s"] - 0.04), "e": min(nxt_s, w["e"] + 0.04), "reason": "filler", "text": w["w"]})
+    # speech islands that the transcript (almost) ignores: "اممم", "من،", breaths with voice
+    for a, b in speech or []:
+        if b - a > 0.75 or b - a < 0.08:
+            continue
+        inside = [w for w in words if (w["s"] + w["e"]) / 2 >= a - 0.05 and (w["s"] + w["e"]) / 2 <= b + 0.05]
+        if len(inside) > 1:
+            continue
+        if inside and (compare_key(inside[0]["w"]) in STANDALONE or re.search(r"[A-Za-z0-9۰-۹]", inside[0]["w"])):
+            continue
+        if inside and len(compare_key(inside[0]["w"])) > 6:
+            continue
+        lpause = pause_between(env, hop, a - 0.6, a + 0.02) if env is not None else 1.0
+        rpause = pause_between(env, hop, b - 0.02, b + 0.6) if env is not None else 1.0
+        if lpause >= 0.2 and rpause >= 0.2:
+            out.append({"s": a - 0.03, "e": b + 0.03, "reason": "filler", "text": inside[0]["w"] if inside else "…", "island": True})
     return out
 
 
@@ -155,12 +244,18 @@ def refine_words(words: list[dict], env_db: np.ndarray, hop: float, search: floa
                 j += 1
             k = j if j < hi else a
         s2 = k * hop
-        # offset: walk right while energy stays above threshold
-        b_ = int(e / hop)
+        # offset: walk right while energy stays above threshold; if Whisper's end lies in silence, walk back
+        b_ = min(max(int(e / hop), 0), n - 1)
         hi = min(int(min(next_s, e + search) / hop), n - 1)
-        k = min(max(b_, 0), n - 1)
-        while k < hi and env_db[k] > thr:
-            k += 1
+        k = b_
+        if env_db[k] > thr:
+            while k < hi and env_db[k] > thr:
+                k += 1
+        else:
+            lo2 = max(int(max(s2, e - 0.8) / hop), 0)
+            while k > lo2 and env_db[k - 1] <= thr:
+                k -= 1
+            k = min(b_, k + int(0.06 / hop))  # keep a short natural decay
         e2 = k * hop
         if e2 - s2 < 0.05:
             s2, e2 = s, e
@@ -197,6 +292,8 @@ def merge_ranges(ranges: list[dict]) -> list[dict]:
     ranges = sorted(ranges, key=lambda r: r["s"])
     out: list[dict] = []
     prio = {"retake": 5, "script": 5, "manual": 6, "deadair": 4, "stutter": 3, "filler": 2, "silence": 1}
+    islands = [dict(r) for r in ranges if r.get("island")]
+    ranges = [r for r in ranges if not r.get("island")]
     for r in ranges:
         if out and r["s"] <= out[-1]["e"] + 0.02:
             last = out[-1]
@@ -207,6 +304,7 @@ def merge_ranges(ranges: list[dict]) -> list[dict]:
                     last["text"] = r["text"]
         else:
             out.append(dict(r))
+    out = sorted(out + islands, key=lambda r: r["s"])
     return out
 
 
@@ -225,11 +323,11 @@ def plan_cuts(words: list[dict], speech: list[tuple[float, float]], duration: fl
     removals: list[dict] = []
     removals += detect_silences(speech, words, duration, cfg)
     if cfg.get("remove_fillers", True):
-        removals += detect_fillers(words, lang)
+        removals += detect_fillers(words, lang, env_db, hop, speech)
     if cfg.get("remove_stutters", True):
-        removals += detect_stutters(words)
+        removals += detect_stutters(words, env_db, hop)
     if cfg.get("remove_retakes", True):
-        removals += detect_retakes(words, cfg.get("retake_sim", 0.74))
+        removals += detect_retakes(words, env_db, hop)
     refine_edges(removals, env_db, hop, words)
     removals = [r for r in removals if r["e"] - r["s"] >= 0.05]
     merged = merge_ranges(removals)
@@ -310,3 +408,106 @@ class TimeMap:
             if t <= o + (b - a):
                 return a + max(0.0, t - o)
         return self.keep[-1][1] if self.keep else 0.0
+
+
+def spectral_flux(x: np.ndarray, sr: int, a: float, b: float) -> float:
+    """Mean change of the (normalised) log spectrum between 10 ms frames over the loud part of [a, b].
+    Held hesitations (اِ…، امم…) are nearly constant; real words change quickly."""
+    seg = x[int(max(0, a) * sr): int(b * sr)]
+    n, hop = int(0.025 * sr), int(0.01 * sr)
+    if len(seg) < n + 3 * hop:
+        return 99.0
+    fr = np.stack([seg[i:i + n] * np.hanning(n) for i in range(0, len(seg) - n, hop)])
+    S = np.abs(np.fft.rfft(fr, axis=1)) ** 2
+    edges = np.geomspace(3, S.shape[1] - 1, 25).astype(int)
+    L = np.log(np.stack([S[:, edges[k]:edges[k + 1] + 1].mean(axis=1) for k in range(24)], axis=1) + 1e-9)
+    e = L.mean(axis=1)
+    L = L[e > np.percentile(e, 30)]
+    if len(L) < 4:
+        return 99.0
+    L = L - L.mean(axis=1, keepdims=True)
+    return float(np.mean(np.linalg.norm(np.diff(L, axis=0), axis=1)))
+
+
+def verify_islands(removals: list[dict], words: list[dict], wav16: str, lang: str, model_id: str = "") -> int:
+    """Decide suspected filler islands. With an AI that can listen (e.g. Gemini) each short sound is judged in its
+    context. Without one, nothing doubtful is cut automatically: the island stays as a disabled *suggestion*
+    (one click to apply), so a real word is never removed. Returns how many islands are cut."""
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    from . import llm as llm_mod
+    isl = [r for r in removals if r.get("island")]
+    if not isl:
+        return 0
+    x, sr = sf.read(wav16, dtype="float32")
+    if x.ndim > 1:
+        x = x.mean(axis=1)
+    # 0) acoustics: a held, unchanging voiced sound is a hesitation (relative to this speaker's normal speech)
+    try:
+        ref = [spectral_flux(x, sr, w["s"], w["e"]) for w in words if w["e"] - w["s"] > 0.3][:400]
+        ref = [v for v in ref if v < 90]
+        med = float(np.median(ref)) if len(ref) >= 8 else 0.0
+        for r in isl:
+            fl = spectral_flux(x, sr, r["s"] + 0.03, r["e"] - 0.03)
+            r["flux"] = round(fl / med, 2) if med else None
+            if med and r["e"] - r["s"] >= 0.28 and fl < 0.55 * med:
+                r["enabled"], r["decided"] = True, "held"
+    except Exception as e:  # noqa: BLE001
+        log.info("island acoustics skipped: %s", e)
+    # 1) local re-listen: the island alone, without the sentence around it, no prompt. A hesitation comes back as
+    #    a filler token ("اه", "ام"); a real word comes back as that word -> keep it.
+    try:
+        from . import transcribe
+        model, _ = transcribe._local_model(model_id or transcribe.default_model(), "auto")
+        for r in isl:
+            if r.get("decided"):
+                continue
+            clip = x[int(max(0, r["s"] - 0.05) * sr): int((r["e"] + 0.05) * sr)]
+            clip = np.concatenate([np.zeros(int(0.3 * sr), np.float32), clip, np.zeros(int(0.3 * sr), np.float32)])
+            segs, _ = model.transcribe(clip, language=None if lang in ("", "auto") else lang, beam_size=5, vad_filter=False,
+                                       condition_on_previous_text=False, without_timestamps=True)
+            txt = " ".join(s_.text for s_ in segs).strip()
+            r["verify"] = txt
+            toks = [t for t in re.split(r"[\s،,.…]+", txt) if t]
+            if toks and is_filler(toks[0], lang):
+                r["enabled"], r["decided"] = True, "filler"
+    except Exception as e:  # noqa: BLE001
+        log.info("island re-listen skipped: %s", e)
+    undecided = [r for r in isl if not r.get("decided")]
+    for r in undecided:
+        r["enabled"] = False
+        r["suggest"] = True
+    conf = llm_mod.configured()
+    if not undecided or not (conf.get("ok") and conf.get("caps", {}).get("audio")):
+        return sum(1 for r in isl if r.get("enabled"))
+    isl = undecided
+    client = llm_mod.LLM()
+    audios, ctx = [], []
+    for r in isl:
+        a, b = max(0.0, r["s"] - 1.5), r["e"] + 1.5
+        buf = io.BytesIO()
+        sf.write(buf, x[int(a * sr): int(b * sr)], sr, format="WAV", subtype="PCM_16")
+        audios.append((buf.getvalue(), "wav"))
+        ctx.append(round(r["s"] - a, 2))
+    cut = 0
+    for k in range(0, len(isl), 10):
+        part = isl[k:k + 10]
+        try:
+            res = client.chat_json(
+                "You are a dialogue editor for Persian tutorials.",
+                f"{len(part)} clips in order. In each clip a short sound starts at the given second: "
+                f"{', '.join(f'{i}: {ctx[k + i]}s' for i in range(len(part)))}. Is that short sound a hesitation/filler "
+                "(اِ، اوم، امم), a false start or stuttered word that is repeated right after, or breath noise (=> cut) - "
+                "or a real word that belongs to the sentence (=> keep)? JSON: {\"clips\":[{\"i\":0,\"cut\":true}]}",
+                audios=audios[k:k + 10], max_tokens=600)
+        except Exception:
+            res = {}
+        dec = {int(c_["i"]): bool(c_.get("cut")) for c_ in (res.get("clips") or []) if isinstance(c_, dict) and "i" in c_} if isinstance(res, dict) else {}
+        for i, r in enumerate(part):
+            r["enabled"] = dec.get(i, False)
+            r["suggest"] = not r["enabled"]
+            r["decided"] = "ai"
+    return sum(1 for r in removals if r.get("island") and r.get("enabled"))

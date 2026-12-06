@@ -284,6 +284,10 @@ def add_assets(pid: str, body: dict = Body(...)):
             if any(a["path"] == path for a in p["assets"]):
                 continue
             p["assets"].append({"id": uuid.uuid4().hex[:8], "path": path, "name": Path(path).name, "kind": pipeline.kind_of(path)})
+        if body.get("as_music"):  # the picked file becomes this project's background music
+            a = next((a for a in p["assets"] if a["path"] == (body.get("paths") or [""])[0]), None)
+            if a:
+                p["music"] = {"enabled": True, "asset": a["id"]}
     return project.update(pid, f)
 
 

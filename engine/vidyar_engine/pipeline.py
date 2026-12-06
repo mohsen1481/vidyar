@@ -42,8 +42,15 @@ def _av_offset(path: str) -> float:
 def create_project(name: str, files: list[dict], assets: list[str], notes: str = "", recipe_id: str | None = None) -> dict:
     """files: [{path, role?}] — roles: screen | face | main (auto-guessed when missing)."""
     sources = []
+    assets = list(assets or [])
+    has_video_file = any(kind_of(f["path"]) == "video" for f in files)
     for f in files:
         path = f["path"]
+        if kind_of(path) in ("audio", "image") and not f.get("role") and (has_video_file or kind_of(path) == "image"):
+            # music / sounds / images dropped together with the videos are project files, not camera sources
+            if path not in assets:
+                assets.append(path)
+            continue
         info = probe(path)
         if not info.get("has_video") and not info.get("has_audio"):
             raise UserError(f"این فایل ویدیو یا صدا ندارد: {Path(path).name}")
@@ -65,6 +72,10 @@ def create_project(name: str, files: list[dict], assets: list[str], notes: str =
     from . import recipe as recipe_mod
     recipe_mod.apply_to_project(p, recipe_mod.get(recipe_id))
     p["notes"] = notes or ""
+    from .render import BELL_NAME
+    mus = next((a for a in asset_list if a["kind"] == "audio" and not any(k in a["name"].lower() for k in BELL_NAME)), None)
+    if mus:  # a music file given with the project is the background music
+        p["music"] = {"enabled": True, "asset": mus["id"]}
     project.save(p)
     try:
         thumbnail(master["path"], min(5.0, master["probe"]["duration"] / 3), project.cache_dir(p["id"]) / "thumb.jpg")
@@ -225,6 +236,17 @@ def do_cuts(p: dict, job, settings: dict | None = None, use_ai: bool = True) -> 
         p["transcript"]["words"] = words
         p["transcript"]["refined"] = True
     rem = cutter.plan_cuts(words, regs, dur, env, hop, p["cuts"]["settings"], lang)
+    if any(r.get("island") for r in rem):
+        src = project.source(p, p["audio_source"]) or project.master(p)
+        to_m = wav_to_master_fn(p, src["id"])
+        shift = to_m(0.0)
+        isl = [dict(r, s=r["s"] - shift, e=r["e"] - shift) for r in rem if r.get("island")]
+        cutter.verify_islands(isl, [dict(w, s=w["s"] - shift, e=w["e"] - shift) for w in words], str(wav16(p, src)), lang)
+        ver = {r["id"]: r for r in isl}
+        for r in rem:
+            if r["id"] in ver:
+                r["enabled"] = ver[r["id"]].get("enabled", True)
+                r["verify"] = ver[r["id"]].get("verify")
     # carry over manual removals and user toggles of overlapping auto cuts
     old = {(round(r["s"], 1), r["reason"]): r.get("enabled", True) for r in p["cuts"].get("removals", [])}
     for r in rem:

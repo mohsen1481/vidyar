@@ -102,7 +102,8 @@ def build(W: int, H: int, fps: float, duration: float, brand: dict, out_dir: Pat
         old.unlink(missing_ok=True)
     scale = H / 1080 if W >= H else W / 1080
     band_h = int(300 * scale)
-    y_band = int(H * 0.60) - band_h // 2 if W >= H else int(H * 0.55) - band_h // 2
+    # below the chin (chest area), never over the face
+    y_band = int(H * 0.80) - band_h // 2 if W >= H else int(H * 0.72) - band_h // 2
     icon_sz = int(130 * scale)
     colors = brand.get("colors", {})
     like = _load_icon(brand.get("like_icon", ""), icon_sz)
@@ -116,7 +117,7 @@ def build(W: int, H: int, fps: float, duration: float, brand: dict, out_dir: Pat
     cursor = _load_icon(brand.get("cursor_icon", ""), int(70 * scale)) or _draw_cursor(int(70 * scale))
     like_n, subon_n, subdone_n, bell_n, cur_n = map(_to_np, (like, sub_on, sub_done, bell, cursor))
     gap = int(60 * scale)
-    widths = [like.width, sub_on.width, bell.width]
+    widths = [like.width, max(sub_on.width, sub_done.width), bell.width]
     total = sum(widths) + 2 * gap
     x0 = (W - total) / 2
     cy = band_h / 2
