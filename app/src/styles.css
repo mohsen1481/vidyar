@@ -372,3 +372,9 @@ video::-internal-media-controls-overlay-cast-button { display: none; }
 /* v0.4 */
 .ai-cut { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; margin-bottom: 10px; flex-wrap: wrap; }
 .rounds { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+
+.ov-text.callout { transform: translate(-50%, -50%) rotate(-2deg); font-weight: 900; font-size: 2.6cqw; padding: .35em .9em; border-radius: .6em; background: #FFD400; color: #1A1033; text-shadow: none; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.ov-text.callout.box { background: #fff; color: #2A1458; border-right: .35em solid #FFD400; }
+.ov-text.callout.outline { background: rgba(20,10,40,.6); color: #fff; border: 3px solid #FFD400; }
+.ov-text.callout.marker { background: #FFD400; border-radius: .2em; }
+.ov-text.callout.tag { background: #E53935; color: #fff; border-radius: 2em; }

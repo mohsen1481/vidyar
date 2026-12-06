@@ -79,6 +79,7 @@ export interface Overlay extends Range {
   label?: string;
   director?: boolean;
   text?: string;
+  style?: string;
   asset?: string;
   x?: number;
   y?: number;
