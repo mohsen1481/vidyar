@@ -108,11 +108,11 @@ export interface Project {
   sources: Source[];
   assets: { id: string; path: string; name: string; kind: string }[];
   master: string;
-  sync: { offset: number; drift: number; confidence: number; reliable: boolean } | null;
+  sync: { offset: number; drift: number; confidence: number; reliable: boolean; linear?: boolean; vmap?: number[][]; lipsync?: any; av_fix?: number } | null;
   audio_source: string;
   audio_quality: Record<string, { score: number; snr_db: number; bandwidth_hz: number }>;
   transcript: { language: string; words: Word[]; engine: string } | null;
-  cuts: { settings: any; removals: Removal[]; done: boolean; stats?: any };
+  cuts: { settings: any; removals: Removal[]; done: boolean; stats?: any; ai_review?: any };
   layout: { mode: string; pip: any; face_ranges: Range[]; screen_ranges: Range[] };
   zooms: Zoom[];
   overlays: Overlay[];
