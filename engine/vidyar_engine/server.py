@@ -411,6 +411,28 @@ def do_render(pid: str, body: dict = Body(default={})):
     return _pjob(pid, "render", "پیش‌نمایش سریع" if preview else "خروجی نهایی", run)
 
 
+@app.post("/projects/{pid}/lipsync")
+def lipsync(pid: str):
+    from . import avsync
+
+    def run(p, j):
+        out = avsync.verify_and_fix(p, j)
+        project.save(p)
+        return out
+    return _pjob(pid, "sync", "بررسی هماهنگی لب و صدا", run)
+
+
+@app.post("/projects/{pid}/cut-review")
+def cut_review(pid: str):
+    from . import cutreview
+
+    def run(p, j):
+        res = cutreview.review(p, j)
+        project.save(p, snapshot=True)
+        return res
+    return _pjob(pid, "cuts", "بازبینی کات‌ها با هوش مصنوعی", run, heavy=False)
+
+
 @app.post("/projects/{pid}/director")
 def run_director(pid: str, body: dict = Body(default={})):
     from . import director
@@ -447,8 +469,9 @@ def screen_preview(pid: str, t: float = 5.0):
 
 @app.post("/projects/{pid}/finalize")
 def finalize(pid: str, body: dict = Body(default={})):
-    return _pjob(pid, "render", "خروجی نهایی + بررسی کیفیت",
-                 lambda p, j: qc.finalize(p, j, body.get("use_ai"), body.get("auto_fix")))
+    from . import review
+    return _pjob(pid, "render", "بازبینی کامل و خروجی نهایی",
+                 lambda p, j: review.finalize(p, j, body.get("use_ai"), body.get("rounds")))
 
 
 @app.post("/projects/{pid}/qc")
@@ -466,11 +489,8 @@ def run_qc(pid: str, body: dict = Body(default={})):
 @app.post("/projects/{pid}/qc/fix")
 def fix_qc(pid: str):
     def run(p, j):
-        if not p.get("qc"):
-            raise UserError("گزارشی برای اصلاح وجود ندارد")
-        n = qc.apply_fixes(p, p["qc"])
-        project.save(p, snapshot=True)
-        return qc.finalize(project.load(pid), j, auto_fix=False) | {"fixed": n}
+        from . import review
+        return review.finalize(p, j)
     return _pjob(pid, "render", "اصلاح و رندر دوباره", run)
 
 

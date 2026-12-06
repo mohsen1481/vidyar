@@ -298,31 +298,46 @@ def synth_bell(path: Path, sr: int = 48000) -> Path:
 
 
 def assemble(src_wav: Path, ranges: list[tuple[float, float]], dst: Path, time_map=None, fade_ms: float = 6.0,
-             progress=None) -> Path:
-    """Concatenate ranges (in master seconds) of a wav into dst, sample-accurate, with micro fades.
+             progress=None, xfade_ms: float = 25.0) -> Path:
+    """Concatenate ranges (master seconds) of a wav into dst, sample-accurate.
 
+    Joins use a short equal-power crossfade: the tail of each kept piece (audio just after its end) fades out
+    while the next piece fades in, over the first xfade_ms of the next piece. The output length is exactly the
+    sum of the ranges, so picture and sound stay in sync; there is no dip to silence and no click.
     time_map: optional callable master_t -> source_t (sync offset/drift for the face-cam audio).
     """
     info = sf.info(str(src_wav))
     sr, ch = info.samplerate, info.channels
-    fade = max(1, int(sr * fade_ms / 1000))
-    ramp_in = np.sin(np.linspace(0, np.pi / 2, fade)) ** 2
-    ramp_out = ramp_in[::-1]
+    xf = max(1, int(sr * xfade_ms / 1000))
+    th = np.linspace(0, np.pi / 2, xf)
+    fin_r, fout_r = np.sin(th) ** 2, np.cos(th) ** 2
+    edge = max(1, int(sr * fade_ms / 1000))
     total = len(ranges)
+
+    def read(fin, start: int, n: int) -> np.ndarray:
+        buf = np.zeros((n, ch), dtype=np.float32)
+        if n <= 0 or start >= info.frames:
+            return buf
+        s0 = max(0, start)
+        fin.seek(s0)
+        data = fin.read(n - (s0 - start), dtype="float32", always_2d=True)
+        buf[s0 - start:s0 - start + len(data)] = data
+        return buf
+
     with sf.SoundFile(str(src_wav)) as fin, sf.SoundFile(str(dst), "w", samplerate=sr, channels=ch, subtype="PCM_16") as fout:
+        tail = None
         for i, (a, b) in enumerate(ranges):
             n_out = int(round(b * sr)) - int(round(a * sr))
-            sa = time_map(a) if time_map else a
-            start = int(round(sa * sr))
-            buf = np.zeros((n_out, ch), dtype=np.float32)
-            if start < info.frames and n_out > 0:
-                s0 = max(0, start)
-                fin.seek(s0)
-                data = fin.read(n_out - (s0 - start), dtype="float32", always_2d=True)
-                buf[s0 - start:s0 - start + len(data)] = data
-            if n_out > 2 * fade:
-                buf[:fade] *= ramp_in[:, None]
-                buf[-fade:] *= ramp_out[:, None]
+            start = int(round((time_map(a) if time_map else a) * sr))
+            buf = read(fin, start, n_out)
+            if i == 0 and n_out > edge:
+                buf[:edge] *= np.linspace(0, 1, edge)[:, None]
+            if tail is not None and n_out > xf:
+                buf[:xf] = buf[:xf] * fin_r[:, None] + tail * fout_r[:, None]
+            # tail = audio that follows this piece in the source, used to crossfade into the next piece
+            tail = read(fin, start + n_out, xf)
+            if i == total - 1 and n_out > edge:
+                buf[-edge:] *= np.linspace(1, 0, edge)[:, None]
             fout.write(buf)
             if progress is not None and i % 20 == 0:
                 progress.update(i / max(1, total), "چیدن صدا")

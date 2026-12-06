@@ -147,6 +147,9 @@ def do_sync(p: dict, job) -> dict:
     d = res["drift"]
     res["wav_offset"] = res["offset"]
     res["offset"] = round(af + res["offset"] - am * (1 + d), 4)
+    # piecewise map in VIDEO time: face_video(tv) = tv + o(tv); wav map point (w, L) -> (w + am, L + af - am)
+    res["vmap"] = [[round(w + am, 3), round(L + af - am, 4)] for w, L in res.pop("map", [])]
+    res["av_fix"] = float((p.get("sync") or {}).get("av_fix", 0.0)) if (p.get("sync") or {}).get("locked") else 0.0
     p["sync"] = res
     # audio quality of both, recommend the better one
     for s, x in ((m, xa), (face, xb)):
@@ -203,7 +206,7 @@ def do_vad(p: dict, job) -> tuple[list, object, float]:
     return regs, (env, shift), hop
 
 
-def do_cuts(p: dict, job, settings: dict | None = None) -> dict:
+def do_cuts(p: dict, job, settings: dict | None = None, use_ai: bool = True) -> dict:
     if settings:
         p["cuts"]["settings"].update(settings)
     regs, (env, shift), hop = do_vad(p, job.sub(0, 0.6))
@@ -217,6 +220,10 @@ def do_cuts(p: dict, job, settings: dict | None = None) -> dict:
     lang = (p.get("transcript") or {}).get("language", "fa")
     dur = project.master(p)["probe"]["duration"]
     manual = [r for r in p["cuts"].get("removals", []) if r.get("reason") in ("manual", "script")]
+    if words and "ws" not in words[0]:  # correct Whisper word boundaries from the audio once, keep them
+        words = cutter.refine_words(words, env, hop)
+        p["transcript"]["words"] = words
+        p["transcript"]["refined"] = True
     rem = cutter.plan_cuts(words, regs, dur, env, hop, p["cuts"]["settings"], lang)
     # carry over manual removals and user toggles of overlapping auto cuts
     old = {(round(r["s"], 1), r["reason"]): r.get("enabled", True) for r in p["cuts"].get("removals", [])}
@@ -226,11 +233,21 @@ def do_cuts(p: dict, job, settings: dict | None = None) -> dict:
             r["enabled"] = old[k]
     p["cuts"]["removals"] = sorted(rem + manual, key=lambda r: r["s"])
     p["cuts"]["done"] = True
+    p["cuts"].pop("ai_review", None)
+    if use_ai:
+        from . import llm as llm_mod
+        if llm_mod.configured().get("ok"):
+            from . import cutreview
+            try:
+                cutreview.review(p, job.sub(0.6, 1.0))
+            except Exception as e:  # noqa: BLE001
+                log.warning("AI cut review failed: %s", e)
+                p["cuts"]["ai_review"] = {"error": str(e)}
     info = project.master(p)["probe"]
     keep = cutter.keep_ranges(p["cuts"]["removals"], dur, render.target_fps(info))
     tm = cutter.TimeMap(keep)
     p["cuts"]["stats"] = {"original": round(dur, 2), "final": round(tm.duration, 2), "count": len(p["cuts"]["removals"]),
-                          "by_reason": {k: sum(1 for r in rem if r["reason"] == k) for k in ("silence", "filler", "retake", "stutter", "deadair")}}
+                          "by_reason": {k: sum(1 for r in p["cuts"]["removals"] if r["reason"] == k) for k in ("silence", "filler", "retake", "stutter", "deadair")}}
     p["steps"]["cuts"] = True
     project.save(p, snapshot=True)
     return p
@@ -283,7 +300,7 @@ def auto_edit(p: dict, job, opts: dict) -> dict:
     """One click: proxies -> sync -> transcribe -> cuts -> (script detection) -> (subtitles) -> (auto zoom) ->
     face tracking -> (render + quality check + auto fix)."""
     finalize = bool(opts.get("render"))
-    w = {"proxy": 0.05, "sync": 0.05, "transcribe": 0.3, "cuts": 0.06, "script": 0.05, "subtitles": 0.02,
+    w = {"proxy": 0.05, "sync": 0.07, "transcribe": 0.3, "cuts": 0.1, "script": 0.05, "subtitles": 0.02,
          "zoom": 0.04, "track": 0.08, "director": 0.15}
     if opts.get("notes") is not None:
         p["notes"] = opts["notes"]
@@ -305,7 +322,7 @@ def auto_edit(p: dict, job, opts: dict) -> dict:
     else:
         span("sync")
     p = do_transcribe(p, span("transcribe"))
-    p = do_cuts(p, span("cuts"))
+    p = do_cuts(p, span("cuts"), use_ai=opts.get("use_ai", True))
     sp = span("script")
     if opts.get("script_detect") and project.role_source(p, "face"):
         from . import smart
@@ -322,12 +339,20 @@ def auto_edit(p: dict, job, opts: dict) -> dict:
         from . import smart
         p = smart.auto_zoom(p, sp)
     p = do_track(project.load(p["id"]), span("track"))
+    if project.role_source(p, "face"):
+        from . import avsync
+        try:
+            p = project.load(p["id"])
+            avsync.verify_and_fix(p)
+            project.save(p)
+        except Exception as e:  # noqa: BLE001
+            log.warning("lip sync check failed: %s", e)
     sp = span("director")
     if use_director:
         from . import director
         director.direct(project.load(p["id"]), sp, use_ai=opts.get("use_ai", True))
     result: dict = {"project": p["id"], "stats": project.load(p["id"])["cuts"].get("stats")}
     if finalize:
-        from . import qc
-        result["final"] = qc.finalize(project.load(p["id"]), job.sub(pos, 1.0))
+        from . import review
+        result["final"] = review.finalize(project.load(p["id"]), job.sub(pos, 1.0), opts.get("use_ai"))
     return result

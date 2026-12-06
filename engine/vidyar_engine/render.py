@@ -14,6 +14,8 @@ import logging
 import time
 from pathlib import Path
 
+import numpy as np
+
 from . import config, graphics, motion, outro, project, screen, textrender
 from .audio import assemble, enhance_voice, final_mix, safe_unlink, synth_bell, synth_pop, wav_duration
 from .config import fonts_dir
@@ -53,7 +55,37 @@ def target_fps(info: dict, setting: float = 0) -> float:
 
 def select_expr(keep: list[tuple[float, float]], fps: float) -> str:
     half = 0.5 / fps
-    return "+".join(f"between(t,{a:.5f},{b - half:.5f})" for a, b in keep) or "1"
+    return "+".join(f"between(t,{a - half:.5f},{b - half:.5f})" for a, b in keep) or "1"
+
+
+def face_select(keep: list[tuple[float, float]], fmap, fps: float, chunk: float = 12.0) -> tuple[float, str, float]:
+    """Pick the camera frames for every kept piece using the (piecewise) sync map.
+
+    Each kept piece is split into chunks of <= `chunk` seconds; every chunk starts at the camera frame that the
+    sync map gives for its start, snapped to the frame grid, and takes exactly as many frames as the piece in the
+    output - so a sync error can never accumulate across cuts. Returns (pad, select expression, max error).
+    """
+    half = 0.5 / fps
+    chunks = []
+    for a, b in keep:
+        t = a
+        while t < b - 1e-6:
+            e = min(b, round((t + chunk) * fps) / fps)
+            chunks.append((t, e))
+            t = e
+    starts = [round(fmap(a) * fps) / fps for a, _ in chunks]
+    pad = max(0.0, -min(starts)) if starts else 0.0
+    pad = round(np.ceil(pad * fps) / fps, 6) if pad else 0.0
+    parts, prev_end, err = [], -1e9, 0.0
+    for (a, b), fa in zip(chunks, starts):
+        want = fa
+        fa = max(fa, prev_end)  # frames cannot be shown twice in one pass: shift (rare, tiny backwards jumps)
+        err = max(err, abs(fa - want))
+        n = round((b - a) * fps)
+        A = fa + pad
+        parts.append(f"between(t,{A - half:.5f},{A + n / fps - half:.5f})")
+        prev_end = fa + n / fps
+    return pad, "+".join(parts) or "1", err
 
 
 def between_any(ranges: list[tuple[float, float]], var: str = "t") -> str:
@@ -85,7 +117,7 @@ def zoom_exprs(zooms: list[tuple[float, float, float, float, float]], fps: float
     for a, b, z, cx, cy in zooms:
         r = min(ramp, (b - a) / 3)
         u = f"(clip(({T}-{a:.3f})/{r:.3f},0,1)*clip(({b:.3f}-{T})/{r:.3f},0,1))"
-        w = f"({u}*{u}*(3-2*{u}))"
+        w = f"({u}*{u}*{u}*({u}*({u}*6-15)+10))"  # smootherstep: soft start and landing
         zt.append(f"{z - 1:.3f}*{w}")
         xt.append(f"{cx - 0.5:.4f}*{w}")
         yt.append(f"{cy - 0.5:.4f}*{w}")
@@ -377,14 +409,15 @@ def face_crop(g: Graph, lbl_in: str, face: dict, tw: int, th: int, plan_args: di
 
 
 def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap, W: int, H: int, fps: float,
-                work: Path, outro_rng: tuple[float, float] | None, outro_info: dict | None, job=None) -> str:
+                work: Path, outro_rng: tuple[float, float] | None, outro_info: dict | None, job=None,
+                geo_out: dict | None = None) -> str:
     s = config.load_settings()
     brand = s["brand"]
     m = project.master(p)
     bg = (p.get("brand", {}).get("bg") or brand["colors"]["bg"]).lstrip("#")
     scale = H / 1080
     sel = select_expr(keep, fps)
-    geo: dict = {}
+    geo: dict = geo_out if geo_out is not None else {}
 
     mi = m["probe"]
     sc_cfg = p.get("screen") or {}
@@ -397,15 +430,6 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
     else:
         wx, wy, ww, wh = 0, 0, W, H
     geo["window"] = (wx, wy, ww, wh)
-    i0 = g.add_input(["-i", m["path"]])
-    scr = g.label("scr")
-    crop = f"crop=iw:ih-{int(tb)}:0:0," if tb else ""
-    if window:
-        g.chain(f"[{i0}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,{crop}"
-                f"scale={ww}:{wh}:flags=bicubic,setsar=1[{scr}]")
-    else:
-        g.chain(f"[{i0}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,{crop}"
-                f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=bicubic,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[{scr}]")
     zs = []
     yk = mi.get("height", 1080) / max(1, src_h)  # zoom targets are stored in full-frame coordinates
     for z in p.get("zooms", []):
@@ -421,11 +445,25 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
         if merged and z[0] < merged[-1][1]:
             continue
         merged.append(z)
+    geo["zooms_out"] = merged
+    # Zoom is computed on a 2x supersampled picture taken straight from the source (detail kept, and zoompan's
+    # whole-pixel rounding becomes half an output pixel -> no wobble during the move).
+    ss = 2 if merged else 1
+    i0 = g.add_input(["-i", m["path"]])
+    scr = g.label("scr")
+    crop = f"crop=iw:ih-{int(tb)}:0:0," if tb else ""
+    head = f"[{i0}:v]setpts=PTS-STARTPTS,fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,{crop}"
+    if window:
+        g.chain(head + f"scale={even(ww * ss)}:{even(wh * ss)}:flags=lanczos,setsar=1[{scr}]")
+    else:
+        g.chain(head + f"scale={W * ss}:{H * ss}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"pad={W * ss}:{H * ss}:(ow-iw)/2:(oh-ih)/2:color=0x{bg},setsar=1[{scr}]")
     base = scr
     if merged:
-        Z, X, Y = zoom_exprs(merged, fps, ramp=0.55)
+        Z, X, Y = zoom_exprs(merged, fps, ramp=0.6)
         zl = g.label("zm")
-        g.chain(f"[{base}]zoompan=z='{Z}':x='{X}':y='{Y}':d=1:s={ww}x{wh}:fps={fps:.5f}[{zl}]")
+        ow_, oh_ = (ww, wh) if window else (W, H)
+        g.chain(f"[{base}]zoompan=z='{Z}':x='{X}':y='{Y}':d=1:s={ow_}x{oh_}:fps={fps:.5f}[{zl}]")
         base = zl
     if window:
         bgp = screen.background(W, H, brand.get("colors", {}), work / "bg.png")
@@ -468,16 +506,13 @@ def build_video(p: dict, g: Graph, keep: list[tuple[float, float]], tm: TimeMap,
     if outro_rng:
         full_face = full_face + [outro_rng]
     if face and face["id"] != m["id"] and face["probe"].get("has_video") and mode != "screen":
-        sync = p.get("sync") or {}
-        off, drift = float(sync.get("offset") or 0), float(sync.get("drift") or 0)
         i1 = g.add_input(["-i", face["path"]])
-        pre = "setpts=PTS-STARTPTS"
-        if drift:
-            pre += f",setpts=PTS/{1 + drift:.8f}"
-        o = off / (1 + drift)
-        pre += f",trim=start={o:.4f},setpts=PTS-STARTPTS" if o >= 0 else f",tpad=start_duration={-o:.4f}:start_mode=clone"
+        pad, fexpr, ferr = face_select(keep, project.face_time_fn(p), fps)
+        geo["face_sync_err"] = ferr
+        pre = "setpts=PTS-STARTPTS" + (f",tpad=start_duration={pad:.4f}:start_mode=clone" if pad else "")
         fsel = g.label("fsel")
-        g.chain(f"[{i1}:v]{pre},fps={fps:.5f},select='{sel}',setpts=N/{fps:.5f}/TB,setsar=1[{fsel}]")
+        # fps on timestamps = constant frame rate even for variable-frame-rate phone recordings
+        g.chain(f"[{i1}:v]{pre},fps={fps:.5f},select='{fexpr}',setpts=N/{fps:.5f}/TB,setsar=1[{fsel}]")
         track = []
         try:
             track = graphics.track_source(face["path"], face["probe"]["duration"],
@@ -655,13 +690,16 @@ def render(p: dict, job, out_path: Path | None = None, preview: bool = False) ->
     voice = build_audio(p, keep, work, job, tm.duration, oinfo, rng[0] if rng else 0.0, pops)
     job.update(0.24, "ساخت لایه‌های تصویر")
     g = Graph()
-    vmain = build_video(p, g, keep, tm, W, H, fps, work, rng, oinfo, job.sub(0.24, 0.3))
+    geo_last: dict = {}
+    vmain = build_video(p, g, keep, tm, W, H, fps, work, rng, oinfo, job.sub(0.24, 0.3), geo_out=geo_last)
     ai = g.add_input(["-i", str(voice)])
     vout, aout, extra = add_intro(p, g, vmain, ai, W, H, fps)
     script = work / "graph.txt"
     script.write_text(g.script(), "utf-8")
 
     out_dir = Path(exp.get("output_dir") or (Path(m["path"]).parent))
+    if preview:  # previews stay inside the project, not in the user's video folder
+        out_dir = work
     out_dir.mkdir(parents=True, exist_ok=True)
     if out_path is None:
         stem = Path(m["path"]).stem
@@ -702,7 +740,9 @@ def render(p: dict, job, out_path: Path | None = None, preview: bool = False) ->
     return {"path": str(out_path), "duration": round(total, 2), "original": round(info["duration"], 2),
             "removed": round(info["duration"] - tm.duration, 2), "encoder": enc, "width": W, "height": H,
             "seconds": round(time.time() - t0, 1), "preview": preview, "time": time.time(),
-            "outro": list(rng) if rng else None, "intro": round(extra, 3), "voice": str(voice)}
+            "outro": list(rng) if rng else None, "intro": round(extra, 3), "voice": str(voice),
+            "voice_clean": str(work / "voice_enh.wav") if (work / "voice_enh.wav").exists() else None,
+            "face_sync_err": round(float(geo_last.get("face_sync_err", 0.0)), 3)}
 
 
 def proxy(src: str, dst: Path, info: dict, job) -> Path:

@@ -31,6 +31,7 @@ DEFAULT_PARAMS = {
     "keyword_per_min": 1.2,
     "sfx": "pop",                  # pop | off   (whoosh never exists)
     "intro": "auto",               # auto: AI decides (teaser of later examples / motion graphics)
+    "open_with_face": True,        # the video opens on the presenter full screen until the intro starts
     "outro": True,
     "subtitles": False,
     "aggressiveness": "normal",
@@ -99,4 +100,5 @@ def apply_to_project(p: dict, r: dict) -> dict:
     p.setdefault("cuts", {}).setdefault("settings", {})["aggressiveness"] = prm["aggressiveness"]
     p["sfx"] = prm["sfx"] if prm["sfx"] in ("pop", "off") else "off"
     p["audio_pref"] = prm["audio_source"]
+    p["open_with_face"] = bool(prm.get("open_with_face", True))
     return p

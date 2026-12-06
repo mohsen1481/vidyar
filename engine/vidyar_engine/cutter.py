@@ -124,6 +124,50 @@ def detect_silences(speech: list[tuple[float, float]], words: list[dict], durati
     return out
 
 
+def refine_words(words: list[dict], env_db: np.ndarray, hop: float, search: float = 0.25) -> list[dict]:
+    """Correct Whisper's word boundaries from the audio itself.
+
+    Whisper timestamps are often 100-300 ms off for Persian. A word's true onset is where the energy rises
+    above the local noise floor; its true end is where the energy decays back (including breathy tails).
+    Boundaries never cross into neighbouring words. Returns new word dicts (original kept in ws/we).
+    """
+    if not len(words) or len(env_db) < 10 or "ws" in words[0]:
+        return words
+    n = len(env_db)
+    floor = float(np.percentile(env_db, 12))
+    speech = float(np.percentile(env_db, 85))
+    thr = floor + max(6.0, (speech - floor) * 0.22)
+    out = []
+    for i, w in enumerate(words):
+        prev_e = words[i - 1]["e"] if i else 0.0
+        next_s = words[i + 1]["s"] if i + 1 < len(words) else w["e"] + search * 2
+        s, e = float(w["s"]), float(w["e"])
+        # onset: walk left while energy stays above threshold
+        a = int(s / hop)
+        lo = max(int(max(prev_e, s - search) / hop), 0)
+        k = min(max(a, 0), n - 1)
+        while k > lo and env_db[k - 1] > thr:
+            k -= 1
+        if env_db[min(max(a, 0), n - 1)] <= thr:  # timestamp lies in silence: move right to the real onset
+            hi = min(int(min(e, s + search) / hop), n - 1)
+            j = min(max(a, 0), n - 1)
+            while j < hi and env_db[j] <= thr:
+                j += 1
+            k = j if j < hi else a
+        s2 = k * hop
+        # offset: walk right while energy stays above threshold
+        b_ = int(e / hop)
+        hi = min(int(min(next_s, e + search) / hop), n - 1)
+        k = min(max(b_, 0), n - 1)
+        while k < hi and env_db[k] > thr:
+            k += 1
+        e2 = k * hop
+        if e2 - s2 < 0.05:
+            s2, e2 = s, e
+        out.append(dict(w, s=round(max(prev_e, s2), 3), e=round(max(s2 + 0.05, min(next_s, e2)), 3), ws=w["s"], we=w["e"]))
+    return out
+
+
 def refine_edges(removals: list[dict], env_db: np.ndarray, hop: float, words: list[dict]) -> None:
     """Snap cut edges to the quietest nearby point without entering a word."""
     starts = np.array([w["s"] for w in words]) if words else np.array([])
@@ -141,10 +185,10 @@ def refine_edges(removals: list[dict], env_db: np.ndarray, hop: float, words: li
             continue
         s, e = r["s"], r["e"]
         # cut start: after the previous word ends
-        prev_end = ends[ends <= s + 0.02].max() if len(ends) and (ends <= s + 0.02).any() else s - 0.1
-        s2 = quiet(s, max(prev_end + 0.03, s - 0.06), s + 0.06)
-        next_start = starts[starts >= e - 0.02].min() if len(starts) and (starts >= e - 0.02).any() else e + 0.1
-        e2 = quiet(e, e - 0.06, min(next_start - 0.03, e + 0.06))
+        prev_end = ends[ends <= s + 0.02].max() if len(ends) and (ends <= s + 0.02).any() else s - 0.25
+        s2 = quiet(s, max(prev_end + 0.04, s - 0.25), s + 0.12)
+        next_start = starts[starts >= e - 0.02].min() if len(starts) and (starts >= e - 0.02).any() else e + 0.25
+        e2 = quiet(e, e - 0.12, min(next_start - 0.04, e + 0.25))
         if e2 - s2 > 0.05:
             r["s"], r["e"] = s2, e2
 
@@ -177,6 +221,7 @@ def plan_cuts(words: list[dict], speech: list[tuple[float, float]], duration: fl
     cfg.setdefault("retake_sim", 0.74)
     cfg.setdefault("pad_before", 0.10)
     cfg.setdefault("pad_after", 0.14)
+    words = refine_words(words, env_db, hop)
     removals: list[dict] = []
     removals += detect_silences(speech, words, duration, cfg)
     if cfg.get("remove_fillers", True):

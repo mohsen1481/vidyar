@@ -72,14 +72,19 @@ def transcribe_local(wav16k: Path, duration: float, progress=None, language: str
         progress.update(0.01, "بارگذاری مدل تبدیل گفتار به متن")
     model, used = _local_model(model_id, device)
     lang = None if language in ("auto", "") else language
-    prompt = None
+    vocab = None
     if vocabulary.strip():
-        prompt = "، ".join(t.strip() for t in vocabulary.replace("،", ",").split(",") if t.strip())
+        vocab = "، ".join(t.strip() for t in vocabulary.replace("،", ",").split(",") if t.strip())
+    # A verbatim-style prompt makes Whisper keep hesitations and restarts ("اِ…", repeated words) instead of
+    # silently cleaning them up - those are exactly what we must cut.
+    verbatim = {"fa": "خب، اِ… اوم… یعنی، اِم… من، من می‌خوام… می‌خوام بگم که…",
+                "en": "Um, so, uh… I, I mean… the, the thing is…"}.get(language or "", "")
+    prompt = " ".join(x for x in (verbatim, vocab) if x) or None
     segments, info = model.transcribe(
         str(wav16k), language=lang, word_timestamps=True, vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 400, "speech_pad_ms": 200},
+        vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 300},
         initial_prompt=prompt, condition_on_previous_text=False, beam_size=5,
-        hotwords=prompt,
+        hotwords=vocab, hallucination_silence_threshold=1.5,
     )
     words: list[dict] = []
     for seg in segments:

@@ -225,7 +225,7 @@ def activity_center(src: str, t: float, span: float = 3.0) -> tuple[float, float
     for _, fr in graphics.stream_frames(src, 4, W, H, gray=True, start=max(0, t - 0.5), duration=span):
         if prev is not None:
             d = np.abs(fr.astype(np.int16) - prev.astype(np.int16)) > 18
-            if 0.0004 < d.mean() < 0.15:
+            if 0.0025 < d.mean() < 0.15:  # ignore cursor-only movement
                 ys, xs = np.nonzero(d)
                 pts.append((xs.mean() / W, ys.mean() / H, (xs.max() - xs.min() + 1) / W, (ys.max() - ys.min() + 1) / H))
         prev = fr
@@ -409,6 +409,13 @@ def direct(p: dict, job, notes: str | None = None, use_ai: bool = True) -> dict:
                 pl["outro_start"] = s["i"]
                 break
     outro_i = pl["outro_start"] if pl["outro_start"] is not None else len(sents)
+    has_face = project.role_source(p, "face") is not None
+    open_face = bool(p.get("open_with_face", prm.get("open_with_face", True))) and has_face and len(sents) > 1
+    if open_face:  # the first sentence (greeting / hook) is always the presenter, the intro starts after it
+        for mr in pl["motion_ranges"]:
+            if mr["start"] == 0:
+                mr["start"] = 1
+                mr["end"] = max(1, mr["end"])
     # motion ranges must not overlap the outro, and not each other
     mrs = []
     for mr in sorted(pl["motion_ranges"], key=lambda x: x["start"]):
@@ -455,7 +462,7 @@ def direct(p: dict, job, notes: str | None = None, use_ai: bool = True) -> dict:
     # intro: teaser clips or presenter
     intro_end = pl["intro_end"] if pl["intro_end"] is not None else 0
     in_motion = lambda i: any(mr["start"] <= i <= mr["end"] for mr in mrs)  # noqa: E731
-    intro_free = [s for s in sents[: intro_end + 1] if not in_motion(s["i"])]
+    intro_free = [s for s in sents[: intro_end + 1] if not in_motion(s["i"]) and not (open_face and s["i"] == 0)]
     if intro_free and pl["intro_style"] == "teaser" and examples:
         t0, t1 = intro_free[0]["s"], intro_free[-1]["e"]
         slots = min(3, len(examples), max(1, int((t1 - t0) // 2.5)))
@@ -466,6 +473,14 @@ def direct(p: dict, job, notes: str | None = None, use_ai: bool = True) -> dict:
                                   "source_s": ex["source_s"], "label": ex["label"], "enabled": True, "director": True})
     elif intro_free and pl["intro_style"] == "face":
         p["layout"]["face_ranges"].append({"id": _uid(), "s": intro_free[0]["s"], "e": intro_free[-1]["e"], "director": True})
+    if open_face:
+        firsts = [mr_s for mr_s in (sents[mr["start"]]["s"] - 0.05 for mr in mrs)]
+        firsts += [o["s"] for o in p["overlays"] if o.get("type") == "clip" and o.get("director")]
+        intro_start = min([x for x in firsts if x <= sents[min(intro_end + 1, len(sents) - 1)]["e"] + 1] or
+                          [sents[min(intro_end, len(sents) - 1)]["e"] if pl["intro_style"] == "face" else sents[0]["e"] + 0.1])
+        intro_start = max(intro_start, sents[0]["e"] + 0.05)
+        p["layout"]["face_ranges"] = [f for f in p["layout"]["face_ranges"] if not (f.get("director") and f["s"] < intro_start)]
+        p["layout"]["face_ranges"].append({"id": _uid(), "s": 0.0, "e": round(intro_start, 3), "director": True, "open": True})
 
     # 3) + 4) sections: zooms and keyword highlights
     secs = pl["sections"] or [{"start": 0, "title": ""}]

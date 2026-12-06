@@ -175,10 +175,28 @@ def master(p: dict) -> dict:
 
 
 def face_time_fn(p: dict):
-    """master_t -> face_t using the sync result."""
+    """master video time -> face video time, using the sync result (piecewise map when the recording is not
+    a straight line) plus the lip-sync correction measured from the picture."""
+    import bisect
     sync = p.get("sync") or {}
     off, drift = float(sync.get("offset") or 0), float(sync.get("drift") or 0)
-    return lambda t: off + t * (1 + drift)
+    av = float(sync.get("av_fix") or 0)
+    vmap = sync.get("vmap") or []
+    if len(vmap) >= 2:
+        ts = [a for a, _ in vmap]
+
+        def f(t: float) -> float:
+            i = bisect.bisect_left(ts, t)
+            if i <= 0:
+                o = vmap[0][1]
+            elif i >= len(vmap):
+                o = vmap[-1][1]
+            else:
+                (t0, o0), (t1, o1) = vmap[i - 1], vmap[i]
+                o = o0 + (o1 - o0) * (t - t0) / max(1e-6, t1 - t0)
+            return t + o + av
+        return f
+    return lambda t: off + t * (1 + drift) + av
 
 
 def file_key(path: str) -> str:

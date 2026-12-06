@@ -109,19 +109,104 @@ def find_drift(master: np.ndarray, other: np.ndarray, sr: int, offset: float, wi
         if keep.sum() < 3:
             break
         ts, os_ = ts[keep], os_[keep]
+    all_t = np.array([p_[0] for p_ in pts])
+    all_o = np.array([p_[1] for p_ in pts])
+    if float(np.percentile(np.abs(all_o - (drift * all_t + off0)), 75)) > 0.03:
+        return offset, 0.0, pts  # not a straight line (pause / dropped frames): handled by the piecewise map
     if abs(drift) < 1e-5:  # < 36 ms per hour: ignore
         return float(np.median(os_ - drift * ts)) if abs(drift) < 1e-5 else offset, 0.0, pts
     return float(off0), float(drift), pts
 
 
+def _local(master: np.ndarray, other: np.ndarray, sr: int, w: float, pred: float, win: float, search: float = 0.5):
+    """Offset of `other` relative to `master` around master time w (seconds), searched near pred. (offset, conf)"""
+    a = master[int(w * sr): int((w + win) * sr)]
+    if len(a) < sr * win * 0.8 or np.sqrt(np.mean(a ** 2)) < 2e-3:
+        return None
+    bs = int((w + pred - search) * sr)
+    if bs < 0:
+        return None
+    b = other[bs: bs + len(a) + int(2 * search * sr)]
+    if len(b) < len(a) + int(search * sr):
+        return None
+    ea, eb = _envelope(a, sr, 1000), _envelope(b, sr, 1000)
+    lag, conf = _xcorr(ea, eb, int(2 * search * 1000))
+    if conf < 1.25:
+        return None
+    return (bs / sr + lag / 1000) - w, conf
+
+
+def offset_map(master: np.ndarray, other: np.ndarray, sr: int, offset: float, drift: float, step: float = 20.0,
+               win: float = 10.0, progress=None) -> list[list[float]]:
+    """Measure the offset all along the recording and return a piecewise map [[master_wav_t, offset], ...].
+
+    Handles recordings that are not a straight line: paused recordings, dropped camera frames, variable frame
+    rate. Steps between two measurements are located by bisection (down to ~2.5 s)."""
+    dur = len(master) / sr
+    pts: list[list[float]] = []
+    t = 2.0
+    n = max(1, int((dur - win) // step))
+    k = 0
+    while t + win < dur:
+        r = _local(master, other, sr, t, offset + t * drift, win)
+        if r:
+            pts.append([round(t + win / 2, 3), r[0]])
+        t += step
+        k += 1
+        if progress is not None and k % 10 == 0:
+            progress.update(min(0.95, k / n), "بررسی سینک در طول ویدیو")
+    if len(pts) < 2:
+        return []
+    # remove isolated outliers (single points far from both neighbours)
+    clean = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        o0, o1, o2 = pts[i - 1][1], pts[i][1], pts[i + 1][1]
+        if abs(o1 - o0) > 0.06 and abs(o1 - o2) > 0.06 and abs(o0 - o2) < 0.04:
+            continue
+        clean.append(pts[i])
+    clean.append(pts[-1])
+    # locate steps precisely
+    out = [clean[0]]
+    for i in range(1, len(clean)):
+        (ta, oa), (tb, ob) = out[-1], clean[i]
+        lo, hi = ta, tb
+        if abs(ob - oa) > 0.04 and tb - ta > 4:
+            for _ in range(4):
+                mid = (lo + hi) / 2
+                r = _local(master, other, sr, mid - 2.0, (oa + ob) / 2, 4.0, search=abs(ob - oa) + 0.3)
+                if not r:
+                    break
+                if abs(r[0] - oa) < abs(r[0] - ob):
+                    lo = mid
+                else:
+                    hi = mid
+            out.append([round(lo, 3), oa])
+            out.append([round(hi, 3), ob])
+        else:
+            out.append(clean[i])
+    return [[round(a, 3), round(b, 4)] for a, b in out]
+
+
 def synchronize(master: np.ndarray, other: np.ndarray, sr: int, progress=None) -> dict:
     if progress:
-        progress.update(0.1, "پیدا کردن اختلاف زمانی دو ویدیو")
+        progress.update(0.05, "پیدا کردن اختلاف زمانی دو ویدیو")
     offset, conf = find_offset(master, other, sr)
+    if conf < 1.5 and len(master) > sr * 400:  # the camera may have started much later/earlier: search everything
+        for start in (len(master) / sr * 0.3, len(master) / sr * 0.6):
+            o2, c2 = find_offset(master[int(start * sr):], other, sr, max_offset_s=len(other) / sr, analyze_s=240)
+            if c2 > conf:
+                # other(t + o2) ~ master(t + start)  =>  other(u + o2 - start) ~ master(u)
+                offset, conf = o2 - start, c2
     if progress:
-        progress.update(0.6, "بررسی دریفت زمانی")
+        progress.update(0.3, "بررسی دریفت زمانی")
     off2, drift, pts = find_drift(master, other, sr, offset)
     if drift:
         offset = off2
+    omap = offset_map(master, other, sr, offset, drift, progress=progress.sub(0.35, 1.0) if progress else None)
+    linear = True
+    if len(omap) >= 3:
+        res = [abs(o - (offset + t * drift)) for t, o in omap]
+        linear = float(np.percentile(res, 90)) < 0.02
     return {"offset": round(offset, 4), "drift": drift, "confidence": round(conf, 2),
-            "reliable": conf >= 1.5, "points": [(round(a, 2), round(b, 4)) for a, b in pts]}
+            "reliable": conf >= 1.5, "points": [(round(a, 2), round(b, 4)) for a, b in pts],
+            "map": [] if linear else omap, "map_points": len(omap), "linear": linear}

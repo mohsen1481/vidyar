@@ -169,7 +169,7 @@ def auto_zoom(p: dict, job, max_per_min: float = 2.0, zoom: float = 1.7) -> dict
         if prev is not None:
             d = np.abs(fr.astype(np.int16) - prev.astype(np.int16)) > 18
             area = d.mean()
-            if 0.0005 < area < 0.12:
+            if 0.0025 < area < 0.12:  # tiny changes = mouse cursor only -> not a zoom reason
                 ys, xs = np.nonzero(d)
                 acts.append((t, xs.mean() / W, ys.mean() / H, (xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1) / (W * H)))
             else:
@@ -189,7 +189,10 @@ def auto_zoom(p: dict, job, max_per_min: float = 2.0, zoom: float = 1.7) -> dict
             xs = np.array([a[1] for a in win])
             ys = np.array([a[2] for a in win])
             bbox = max(a[3] for a in win)
-            if xs.std() < 0.08 and ys.std() < 0.08 and bbox < 0.15 and t0 - last_end > min_gap:
+            around = [a for a in acts[max(0, i - 40):i + 52] if a[1] >= 0]
+            near = [a for a in around if abs(a[1] - float(np.median(xs))) < 0.15 and abs(a[2] - float(np.median(ys))) < 0.15]
+            playback = len(near) > 0.85 * max(1, len(acts[max(0, i - 40):i + 52]))  # a video playing on screen
+            if xs.std() < 0.08 and ys.std() < 0.08 and bbox < 0.15 and t0 - last_end > min_gap and not playback:
                 # extend while activity stays around this point
                 cx, cy = float(np.median(xs)), float(np.median(ys))
                 j = i + 12

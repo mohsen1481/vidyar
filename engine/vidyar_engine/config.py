@@ -53,7 +53,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "local_only": False,          # privacy mode: never call online APIs
     "transcription": {
         "engine": "local",        # local | api
-        "local_model": "whisper-small",
+        "local_model": "",           # empty = recommended for this machine (turbo on GPU, small otherwise)
         "api_provider": "openai", # openai | groq | elevenlabs | deepgram | assemblyai
         "api_model": "",
         "language": "fa",         # fa | en | auto | ...
@@ -100,6 +100,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "enabled": True,          # check the final video after rendering
         "auto_fix": True,         # fix clipped words / leftover retakes and render again
         "use_ai": True,           # also let the AI listen to the cuts and look at frames when it can
+        "rounds": 3,              # review rounds (preview render -> check -> fix) before the final render
     },
     "subtitle_style": {
         "font": "Vazirmatn",

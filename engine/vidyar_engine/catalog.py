@@ -11,13 +11,13 @@ WHISPER_MODELS = [
      "desc": "سریع، دقت کم"},
     {"id": "whisper-small", "repo": "Systran/faster-whisper-small", "name": "Whisper Small", "size_mb": 484,
      "quality": 2, "speed": 4, "req": {"vram_gb": 2, "ram_gb": 4, "gpu_preferred": False},
-     "desc": "پیش‌فرض ویدیار: زمان دقیق هر کلمه برای کات، روی همه سیستم‌ها اجرا می‌شود"},
+     "desc": "پیش‌فرض سیستم‌های بدون کارت گرافیک قوی؛ روی همه سیستم‌ها اجرا می‌شود"},
     {"id": "whisper-medium", "repo": "Systran/faster-whisper-medium", "name": "Whisper Medium", "size_mb": 1530,
      "quality": 3, "speed": 3, "req": {"vram_gb": 4, "ram_gb": 8, "gpu_preferred": True},
      "desc": "حداقلِ پیشنهادی برای فارسی"},
     {"id": "whisper-large-v3-turbo", "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "name": "Whisper Large v3 Turbo",
      "size_mb": 1620, "quality": 4, "speed": 4, "req": {"vram_gb": 5, "ram_gb": 8, "gpu_preferred": True},
-     "desc": "سریع و دقیق؛ بهترین انتخاب برای بیشتر سیستم‌ها با کارت گرافیک"},
+     "desc": "پیش‌فرض سیستم‌های دارای کارت گرافیک: زمان‌بندی دقیق کلمه‌ها برای کات تمیز"},
     {"id": "whisper-large-v3", "repo": "Systran/faster-whisper-large-v3", "name": "Whisper Large v3", "size_mb": 3090,
      "quality": 5, "speed": 2, "req": {"vram_gb": 8, "ram_gb": 12, "gpu_preferred": True},
      "desc": "بالاترین دقت؛ مخصوص کارت گرافیک‌های قوی"},
@@ -113,9 +113,9 @@ STT_PROVIDERS = {
 
 
 def recommended_whisper(info: dict) -> str:
-    """faster-whisper small is the default: accurate word timings for Persian at a size every machine can run.
-    Larger models stay available as an optional upgrade."""
-    return "whisper-small"
+    """large-v3-turbo on machines with a capable GPU (much better Persian word timings -> precise cuts);
+    faster-whisper small everywhere else."""
+    return accurate_whisper(info) or "whisper-small"
 
 
 def accurate_whisper(info: dict) -> str | None:

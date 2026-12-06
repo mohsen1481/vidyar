@@ -240,9 +240,25 @@ def checklist(p: dict, rr: dict, issues: list[dict]) -> list[dict]:
         item(9, "اوترو با تصویر تمام‌صفحه گوینده", bool(rr.get("outro")) and bool(face) if face else bool(rr.get("outro"))),
         item(10, "لایک، سابسکرایب و زنگوله نمایش داده می‌شوند", bool(rr.get("outro"))),
         item(11, "بدون فریم سیاه یا ایراد صوتی", not ({"black", "click", "peak", "ai_click", "ai_distortion"} & kinds)),
-        item(12, "صدا و حرکت لب هماهنگ است", bool(sync.get("reliable")) if face else None),
+        item(12, "صدا و حرکت لب هماهنگ است", _lip_ok(sync) if face else None, _lip_note(sync) if face else ""),
         item(13, "محتوا کامل و قابل فهم است", "missing_words" not in kinds),
     ]
+
+
+def _lip_ok(sync: dict):
+    ls = sync.get("lipsync") or {}
+    last = ls.get("after") or ls.get("before") or {}
+    if last.get("ok"):
+        return abs(last.get("lag", 0)) < 0.06
+    return bool(sync.get("reliable"))
+
+
+def _lip_note(sync: dict) -> str:
+    ls = sync.get("lipsync") or {}
+    last = ls.get("after") or ls.get("before") or {}
+    if last.get("ok"):
+        return f"اختلاف لب و صدا {int(abs(last['lag']) * 1000)} میلی‌ثانیه" + (f"، اصلاح شد {int(abs(ls.get('fixed', 0)) * 1000)}ms" if ls.get("fixed") else "")
+    return "بررسی از روی تصویر ممکن نبود؛ سینک صوتی معتبر است" if sync.get("reliable") else ""
 
 
 def _ai_listen(client, x: np.ndarray, sr: int, joins: list[tuple[float, int]], job, max_joins: int = 80) -> list[dict]:
