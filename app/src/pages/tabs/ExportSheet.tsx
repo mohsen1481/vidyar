@@ -45,7 +45,8 @@ export default function ExportSheet({ p, update, busy, flush, onClose }: TabProp
           <Btn className="small" onClick={async () => { const d = await pickFolder(); if (d) set("output_dir", d); }}>📁</Btn>
         </div>
       </Field>
-      <Toggle value={qc.enabled} onChange={(v) => setSettings({ qc: { enabled: v } })} label={t("بعد از ساخت، کیفیت بررسی و در صورت نیاز خودکار اصلاح شود")} />
+      <Toggle value={qc.enabled} onChange={(v) => setSettings({ qc: { enabled: v } })} label={t("قبل از خروجی، بازبینی کامل (کات‌ها، زوم‌ها، لب و صدا) و اصلاح خودکار")} />
+      {qc.enabled && <p className="muted small">{t("چند پیش‌نمایش سبک ساخته و بررسی می‌شود؛ خروجی کمی دیرتر آماده می‌شود ولی تمیز است.")}</p>}
       <p className="muted small">{t("صدا: حذف بم اضافه، حذف نویز، یکدست‌سازی، بلندی استاندارد یوتیوب (‎-14 LUFS) و جلوگیری از دیستورشن.")}</p>
       <div className="row end gap">
         <Btn kind="ghost" onClick={onClose}>{t("انصراف")}</Btn>

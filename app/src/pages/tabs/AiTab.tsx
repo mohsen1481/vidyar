@@ -74,8 +74,11 @@ export default function AiTab({ p, busy, flush, reload, openExport }: TabProps) 
         )}
       </Card>
 
-      <Card title={t("بررسی کیفیت خروجی")} help={t("به محل همه کات‌ها گوش می‌دهد (کلمه بریده، تیک، تکرار)، بلندی صدا و سطح موسیقی را با ebur128/astats اندازه می‌گیرد و فریم‌ها را بررسی می‌کند. بدون هوش مصنوعی صوتی هم با Whisper و تحلیل سیگنال انجام می‌شود.")}
-        actions={<Btn className="small" busy={busy} disabled={!lastRender} onClick={() => run(`/projects/${p.id}/qc`, { use_ai: true })}>{t("بررسی آخرین خروجی")}</Btn>}>
+      <Card title={t("بازبینی و خروجی تمیز")} help={t("قبل از خروجی نهایی، چند دور: پیش‌نمایش سبک ساخته می‌شود، Whisper و هوش مصنوعی به همه کات‌ها گوش می‌دهند، جای زوم‌ها روی تصویر بررسی می‌شود و هماهنگی لب و صدا سنجیده می‌شود؛ هر مشکل واقعاً اصلاح و دوباره ساخته می‌شود تا تمیز شود.")}
+        actions={<>
+          <Btn className="small" kind="primary" busy={busy} disabled={!p.cuts.done} onClick={() => run(`/projects/${p.id}/finalize`, {})}>🎬 {t("بازبینی و خروجی")}</Btn>
+          <Btn className="small" kind="ghost" busy={busy} disabled={!lastRender} onClick={() => run(`/projects/${p.id}/qc`, { use_ai: true })}>{t("فقط بررسی")}</Btn>
+        </>}>
         {!lastRender && <p className="muted small">{t("بعد از ساخت خروجی نهایی، گزارش اینجا نمایش داده می‌شود.")} <a onClick={openExport}>{t("ساخت خروجی")}</a></p>}
         {qc && (
           <>
@@ -87,6 +90,14 @@ export default function AiTab({ p, busy, flush, reload, openExport }: TabProps) 
                   {qc.rounds ? ` · ${t("{n} مورد خودکار اصلاح شد", { n: num(qc.fixed?.length || 0) })}` : ""}</div>
               </div>
             </div>
+            {qc.review?.length > 0 && (
+              <div className="rounds">
+                {qc.review.map((r: any) => (
+                  <span key={r.round} className="tag">{t("دور {n}", { n: num(r.round) })}: {t("{a} مشکل، {b} اصلاح", { a: num(r.found + r.edges), b: num(r.fixed + r.edges) })}</span>
+                ))}
+                {qc.lipsync?.before?.ok && <span className="tag">{t("لب و صدا")}: {num(Math.round(Math.abs((qc.lipsync.after || qc.lipsync.before).lag) * 1000))}ms{qc.lipsync.fixed ? " ✓" : ""}</span>}
+              </div>
+            )}
             {qc.checklist && (
               <div className="checklist">
                 {qc.checklist.map((c: any) => (
@@ -107,7 +118,7 @@ export default function AiTab({ p, busy, flush, reload, openExport }: TabProps) 
                 ))}
               </div>
             )}
-            {qc.issues.some((i: any) => i.fix) && <div className="row end"><Btn kind="primary" busy={busy} onClick={() => run(`/projects/${p.id}/qc/fix`)}>{t("اصلاح و ساخت دوباره")}</Btn></div>}
+            {qc.issues.length > 0 && <div className="row end"><Btn kind="primary" busy={busy} onClick={() => run(`/projects/${p.id}/qc/fix`)}>{t("بازبینی دوباره")}</Btn></div>}
           </>
         )}
       </Card>

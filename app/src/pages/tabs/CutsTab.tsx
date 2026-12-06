@@ -105,6 +105,13 @@ export default function CutsTab(props: TabProps) {
         })}
       </div>
 
+      <div className="ai-cut">
+        {p.cuts.ai_review?.ranges !== undefined
+          ? <span className="ok small">✓ {t("کات‌ها را هوش مصنوعی جمله‌به‌جمله بازبینی کرد")} ({num(p.cuts.ai_review.removed_words)} {t("کلمه")})</span>
+          : <span className="muted small">{t("کات‌ها فقط با قانون‌ها انجام شده‌اند")}</span>}
+        <Btn className="small" busy={busy} onClick={async () => { await flush(); post(`/projects/${p.id}/cut-review`).catch((e) => toast(e.message, "err")); }}>🤖 {t("بازبینی کات‌ها با هوش مصنوعی")}</Btn>
+      </div>
+
       <Card title={t("ادیت با متن")} help={t("بخشی از متن را با موس انتخاب کنید و «حذف» بزنید تا از ویدیو هم حذف شود. کلمات خط‌خورده حذف شده‌اند؛ برای برگرداندن، انتخابشان کنید و «بازگرداندن» بزنید. با کلیک روی هر کلمه به همان لحظه می‌روید.")}>
         {sel && (
           <div className="sel-bar">

@@ -35,7 +35,7 @@ export default function ProjectSheet({ p, reload, busy, flush, onClose }: TabPro
           <div key={s.id} className="src">
             <div className="src-h">
               <b>{s.name}</b>
-              <small className="muted">{fmtTime(s.probe.duration)} · {s.probe.width}×{s.probe.height}</small>
+              <small className="muted">{fmtTime(s.probe.duration)} · <span dir="ltr">{s.probe.width}×{s.probe.height}</span></small>
             </div>
             <div className="row gap wrap">
               {two ? (
@@ -56,7 +56,17 @@ export default function ProjectSheet({ p, reload, busy, flush, onClose }: TabPro
           {p.sync ? <p className="small">{t("اختلاف زمانی دو فایل")}: <b>{num(p.sync.offset.toFixed(3))} {t("ثانیه")}</b>
             {p.sync.drift ? ` · ${t("دریفت")}: ${num((p.sync.drift * 3600).toFixed(2))} ${t("ثانیه در ساعت")}` : ""}
             {!p.sync.reliable && <span className="warn"> — {t("اطمینان پایین")}</span>}</p> : <p className="muted small">{t("هنوز سینک نشده است.")}</p>}
-          <Btn className="small" busy={busy} onClick={async () => { await flush(); post(`/projects/${p.id}/sync`).catch((e) => toast(e.message, "err")); }}>↻ {t("سینک دوباره")}</Btn>
+          {p.sync && (
+            <p className="small muted">
+              {p.sync.linear === false ? t("اختلاف در طول ویدیو ثابت نیست؛ سینک بخش‌به‌بخش اعمال شد ({n} نقطه)", { n: num((p.sync.vmap || []).length) }) : t("اختلاف در طول ویدیو یکنواخت است")}
+              {p.sync.lipsync?.before?.ok && <> · {t("لب و صدا")}: {num(Math.round(Math.abs((p.sync.lipsync.after || p.sync.lipsync.before).lag) * 1000))}ms</>}
+              {p.sync.lipsync?.fixed ? <> · {t("اصلاح شد")} {num(Math.round(p.sync.lipsync.fixed * 1000))}ms</> : null}
+            </p>
+          )}
+          <div className="row gap">
+            <Btn className="small" busy={busy} onClick={async () => { await flush(); post(`/projects/${p.id}/sync`).catch((e) => toast(e.message, "err")); }}>↻ {t("سینک دوباره")}</Btn>
+            <Btn className="small" kind="ghost" busy={busy} onClick={async () => { await flush(); post(`/projects/${p.id}/lipsync`).catch((e) => toast(e.message, "err")); }}>👄 {t("بررسی لب و صدا")}</Btn>
+          </div>
         </div>
       )}
       <More title={t("نسخه‌های قبلی (بازگشت)")}>
