@@ -33,7 +33,16 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
     setPrev(engineUrl(`/projects/${p.id}/screen-preview?t=${time.toFixed(1)}&_=${Date.now()}`));
   }
   const motionTitle = (sc0: any) => sc0.data?.title || sc0.data?.text || sc0.data?.name || sc0.data?.label || (sc0.data?.items || sc0.data?.steps || []).map((x: any) => (typeof x === "string" ? x : x.text)).join("، ") || sc0.type;
-  const SCENE: Record<string, string> = { title: "تیتر", keyword: "کلمه کلیدی", bullets: "لیست", compare: "مقایسه", stat: "عدد", flow: "مراحل", icon: "آیکون", timeline: "خط زمانی", quote: "نقل‌قول", tool: "معرفی ابزار", example: "نمونه از ویدیو" };
+  const SCENE: Record<string, string> = { title: "تیتر", words: "تایپوگرافی", keyword: "کلمه کلیدی", bullets: "لیست", checklist: "چک‌لیست", cards: "کارت‌ها", compare: "مقایسه", stat: "عدد", bars: "نمودار", flow: "مراحل", icon: "آیکون", timeline: "خط زمانی", quote: "نقل‌قول", tool: "معرفی ابزار", example: "نمونه از ویدیو" };
+  const audioAssets = p.assets.filter((a) => a.kind === "audio" && !/bell|زنگ|ding|notif/i.test(a.name));
+  const musicName = (p.music?.asset && p.assets.find((a) => a.id === p.music.asset)?.name) || audioAssets[0]?.name || (brand.music ? String(brand.music).split(/[\\/]/).pop() : "");
+  async function pickMusic() {
+    const paths = await pickFiles(FILTERS.audio, false);
+    if (!paths.length) return;
+    await flush();
+    await post(`/projects/${p.id}/assets`, { paths, as_music: true });
+    reload();
+  }
 
   return (
     <>
@@ -148,6 +157,7 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
           <input dir="auto" value={text} onChange={(e) => setText(e.target.value)} placeholder={t("متن…")} />
           <Btn className="small" disabled={!text} onClick={() => { update((q) => { q.overlays.push({ id: uid(), type: "text", s: time, e: time + 4, text, x: 0.5, y: 0.12, enabled: true }); }, true); setText(""); }}>{t("تیتر")}</Btn>
           <Btn className="small" disabled={!text} onClick={() => { update((q) => { q.overlays.push({ id: uid(), type: "lower_third", s: time, e: time + 5, text, x: 0.5, y: 0.84, enabled: true }); }, true); setText(""); }}>{t("نوار پایین")}</Btn>
+          <Btn className="small" disabled={!text} onClick={() => { update((q) => { const n = q.overlays.filter((o: any) => o.type === "callout").length; q.overlays.push({ id: uid(), type: "callout", s: time, e: time + 2.4, text, x: n % 2 ? 0.22 : 0.8, y: [0.3, 0.68, 0.5][n % 3], style: ["pill", "box", "outline", "marker", "tag"][n % 5], enabled: true }); }, true); setText(""); }}>{t("کلمه کنار گوینده")}</Btn>
         </div>
         <div className="list">
           {p.overlays.filter((o) => o.type === "clip").map((o) => {
@@ -170,6 +180,12 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
                 <input type="checkbox" checked={o.enabled !== false} onChange={(e) => update((q) => { q.overlays[i].enabled = e.target.checked; })} />
                 <a onClick={() => player.current?.seek(o.s)}>{fmtTime(o.s)}</a>
                 {o.type === "keyword" && <span className="tag">{t("نکته")}</span>}
+                {o.type === "callout" && <span className="tag">{t("کلمه اینترو")}</span>}
+                {o.type === "callout" && (
+                  <select className="mini" value={o.style || "pill"} onChange={(e) => update((q) => { q.overlays[i].style = e.target.value; })}>
+                    {[["pill", "پیل زرد"], ["box", "کارت سفید"], ["outline", "قاب خطی"], ["marker", "ماژیک"], ["tag", "برچسب قرمز"]].map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
+                  </select>
+                )}
                 <input dir="auto" value={o.text} onChange={(e) => update((q) => { q.overlays[i].text = e.target.value; })} />
                 <label className="mini">{t("ثانیه")} <input type="number" step={0.5} value={+(o.e - o.s).toFixed(1)} onChange={(e) => update((q) => { q.overlays[i].e = q.overlays[i].s + Math.max(0.5, +e.target.value); })} /></label>
                 <button className="x" onClick={() => update((q) => { q.overlays.splice(i, 1); })}>✕</button>
@@ -205,7 +221,10 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
 
       <Card title={t("موسیقی، اوترو و برند")} help={t("فایل‌ها (موزیک، صدای زنگوله، آیکون‌ها، لوگو) یک بار در «کیت برند» تعریف می‌شوند.")}
         actions={<Btn className="small" kind="ghost" onClick={() => go("brand")}>🎨 {t("کیت برند")}</Btn>}>
-        <Toggle value={p.music?.enabled !== false} onChange={(v) => update((q) => { q.music = { ...q.music, enabled: v }; })} label={`${t("موزیک پس‌زمینه خیلی آرام")}${brand.music ? "" : " (" + t("در کیت برند انتخاب نشده") + ")"}`} />
+        <div className="row">
+          <Toggle value={p.music?.enabled !== false} onChange={(v) => update((q) => { q.music = { ...q.music, enabled: v }; })} label={`${t("موزیک پس‌زمینه خیلی آرام")}: ${musicName || t("انتخاب نشده")}`} />
+          <Btn className="small" kind="ghost" onClick={pickMusic}>🎵 {t("انتخاب موزیک")}</Btn>
+        </div>
         <Toggle value={p.brand.outro !== false} onChange={(v) => update((q) => { q.brand.outro = v; })} label={t("اوترو: گوینده تمام‌صفحه + لایک، سابسکرایب و زنگوله")} />
         <Toggle value={!!p.brand.watermark} onChange={(v) => update((q) => { q.brand.watermark = v; })} label={`${t("لوگو روی ویدیو")}${brand.logo ? "" : " (" + t("انتخاب نشده") + ")"}`} />
         {brand.intro && <Toggle value={!!p.brand.use_intro} onChange={(v) => update((q) => { q.brand.use_intro = v; })} label={t("اینترو")} />}
@@ -218,7 +237,7 @@ export default function SceneTab({ p, update, player, time, busy, flush, reload 
           <Field label={t("موسیقی چند دسی‌بل آرام‌تر از صدا؟")}>
             <input type="range" min={14} max={34} step={1} value={p.audio.music_gap_lu ?? 24} onChange={(e) => update((q) => { q.audio.music_gap_lu = +e.target.value; })} />
           </Field>
-          {p.assets.some((a) => a.kind === "audio") && (
+          {audioAssets.length > 1 && (
             <Field label={t("موزیک مخصوص این پروژه")}>
               <select value={p.music?.asset || ""} onChange={(e) => update((q) => { q.music = { ...q.music, asset: e.target.value }; })}>
                 <option value="">{t("موزیک کیت برند")}</option>
