@@ -70,7 +70,7 @@ export function Tools() {
         {installing.map((j) => <p key={j.id} className="note small">{j.title}: {j.message}</p>)}
         {row("FFmpeg / FFprobe", t("برش، استخراج و پردازش صدا، میکس، فیلترهای صوتی و خروجی H.264/AAC") + ` · ${fmtSize(ff?.size_mb || 140)}`, ff?.installed,
           <Btn className="small" kind="primary" busy={busy === "ffmpeg"} onClick={() => install("ffmpeg")}>{t("دانلود و نصب")}</Btn>)}
-        {row("faster-whisper small", t("پیاده کردن گفتار با زمان دقیق هر کلمه، برای پیدا کردن تپق‌ها و جای دقیق کات") + ` · ${fmtSize(small?.size_mb || 484)}`, small?.installed,
+        {row(`faster-whisper · ${small?.name || ""}`, t("پیاده کردن گفتار با زمان دقیق هر کلمه، برای پیدا کردن تپق‌ها و جای دقیق کات (مدل مناسب سیستم شما)") + ` · ${fmtSize(small?.size_mb || 484)}`, small?.installed,
           <Btn className="small" kind="primary" busy={busy === small?.id} onClick={() => install(small.id)}>{t("دانلود")}</Btn>)}
         {row("Pillow + Raqm", t("نوشتن درست متن فارسی (اتصال حروف و راست‌به‌چپ)، قاب‌ها و سایه‌ها") + (te.raqm ? ` · FriBiDi ${te.fribidi}` : ""), te.raqm,
           <span className="warn small">{t("در دسترس نیست؛ زیرنویس با موتور جایگزین ساخته می‌شود. برنامه را دوباره نصب کنید.")}</span>)}
