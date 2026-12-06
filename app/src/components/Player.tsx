@@ -60,7 +60,7 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
   const showPip = face && mode === "pip" && !faceFull && !inRange(p.layout.screen_ranges, now);
   const zoom = p.zooms.find((z) => z.enabled !== false && now >= z.s && now < z.e);
   const cue = p.subtitles.enabled ? p.subtitles.cues.find((c) => now >= c.s && now < c.e) : null;
-  const texts = p.overlays.filter((o) => (o.type === "text" || o.type === "lower_third") && o.enabled !== false && now >= o.s && now < o.e);
+  const texts = p.overlays.filter((o) => (o.type === "text" || o.type === "lower_third" || o.type === "callout") && o.enabled !== false && now >= o.s && now < o.e);
 
   useImperativeHandle(ref, () => ({
     seek: (t: number) => { if (mv.current) mv.current.currentTime = Math.max(0, Math.min(dur, t)); setNow(t); },
@@ -176,7 +176,7 @@ const Player = forwardRef<PlayerHandle, { p: Project; onTime: (t: number) => voi
           </div>
         )}
         {texts.map((o) => (
-          <div key={o.id} dir="auto" className={`ov-text ${o.type}`} style={{ top: `${(o.y ?? 0.12) * 100}%`, left: `${(o.x ?? 0.5) * 100}%`, color: o.color }}>
+          <div key={o.id} dir="auto" className={`ov-text ${o.type} ${o.style || ""}`} style={{ top: `${(o.y ?? 0.12) * 100}%`, left: `${(o.x ?? 0.5) * 100}%`, color: o.color }}>
             {o.text}
           </div>
         ))}
