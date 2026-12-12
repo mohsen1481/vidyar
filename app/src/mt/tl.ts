@@ -1,0 +1,87 @@
+// Timeline data of the mohtips method (mirrors engine/vidyar_engine/mt/plan.py).
+export type Item = { id: string; s: number; e: number; by?: string; [k: string]: any };
+export interface Plan {
+  asr_prompt: string; watermark: string; dsync: [number, number, number, number][];
+  start: number; end: number; silence_keep: number;
+  cuts: Item[]; protect: Item[]; mg_file: string; mg_dur: number; inserts: { id: string; at: number; by?: string }[];
+  intro_end: number; talk: Item[]; out_src: number; vert: { s: number; e: number; crop: number[] } | null;
+  title1: string; title2: string; sample_pill: { text: string; s: number };
+  broll: Item[]; chapters: Item[]; zooms: Item[]; cards: Item[]; tcards: Item[];
+  outro: { like: number; sub: number; bell: number; comment: number; comment_text: string };
+  music_under: number; screen_rows: number; locked?: Record<string, boolean>;
+}
+export interface Seg { kind: "src" | "mg"; source_from: number; duration: number; timeline_at: number; src_at?: number }
+export interface StepState { done: boolean; stale: boolean; at?: number; report?: any }
+export interface MtView {
+  plan: Plan; steps: Record<string, StepState>; segments: Seg[]; total: number; sil: [number, number][];
+  words: { w: string; s: number; e: number; k: boolean }[]; duration: number;
+  screen: { path: string; id: string }; face: { path: string; id: string } | null;
+  sync_windows: [number, number, number][]; verbatim: Record<string, string>;
+}
+
+export const uid = () => Math.random().toString(16).slice(2, 10);
+
+export function s2t(segs: Seg[], s: number): number {
+  const src = segs.filter((k) => k.kind === "src");
+  for (const k of src) {
+    const a = k.source_from, b = a + k.duration;
+    if (s < a) return k.timeline_at;
+    if (s <= b) return k.timeline_at + (s - a);
+  }
+  const l = segs[segs.length - 1];
+  return l ? l.timeline_at + l.duration : 0;
+}
+
+export function t2s(segs: Seg[], t: number): number {
+  const src = segs.filter((k) => k.kind === "src");
+  for (const k of src) if (t < k.timeline_at + k.duration) return k.source_from + Math.max(0, t - k.timeline_at);
+  const k = src[src.length - 1];
+  return k ? k.source_from + k.duration : 0;
+}
+
+/** Next kept source second at or after s (for skipping removed parts while playing). */
+export function nextKept(segs: Seg[], s: number): number | null {
+  for (const k of segs) {
+    if (k.kind !== "src") continue;
+    if (s < k.source_from - 0.01) return k.source_from;
+    if (s < k.source_from + k.duration - 0.02) return null;
+  }
+  return -1;
+}
+
+export function dsync(plan: Plan, s: number): number {
+  const ds = plan.dsync || [];
+  if (!ds.length) return 0;
+  for (const [until, base, ref, slope] of ds) if (s < until) return base + (s - ref) * slope;
+  const u = ds[ds.length - 1];
+  return u[1] + (s - u[2]) * u[3];
+}
+
+export function modeAt(plan: Plan, s: number): string {
+  if (s < plan.intro_end) return "intro";
+  if (plan.out_src && s >= plan.out_src) return "outro";
+  if (plan.vert && s >= plan.vert.s && s < plan.vert.e) return "vert";
+  if (plan.talk.some((x) => x.s <= s && s < x.e)) return "talk";
+  return "main";
+}
+
+export const fmt = (s: number) => {
+  if (!isFinite(s)) return "0:00";
+  const m = Math.floor(s / 60), x = s - m * 60;
+  return `${m}:${x < 10 ? "0" : ""}${x.toFixed(1)}`;
+};
+
+export const REASON: Record<string, { label: string; color: string }> = {
+  retake: { label: "تکرار / جمله‌ی ناقص", color: "#e5484d" },
+  false_start: { label: "شروع اشتباه", color: "#e5484d" },
+  correction: { label: "اصلاح حرف", color: "#f76b15" },
+  stutter: { label: "لکنت", color: "#d6409f" },
+  filler: { label: "اِ / اوم", color: "#ffb224" },
+  cough: { label: "سرفه / صدا", color: "#a18072" },
+  aside: { label: "حرف با خود", color: "#8e4ec6" },
+  wait: { label: "انتظار / تایپ", color: "#6e56cf" },
+  insert: { label: "جایگزین با ویدیو", color: "#0090ff" },
+  manual: { label: "دستی", color: "#30a46c" },
+};
+export const reasonOf = (r: string) => REASON[r] || { label: r, color: "#e5484d" };
+export const CARD_COLORS: Record<string, string> = { YEL: "#ffd23f", RED: "#ff404c", GRN: "#3ddc97", PUR: "#965aff", WHT: "#ffffff" };
