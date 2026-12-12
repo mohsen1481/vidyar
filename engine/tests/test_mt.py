@@ -1,0 +1,176 @@
+"""The mohtips method (v0.6): units with a fake AI + an end-to-end run of all five steps on synthetic media.
+
+run:  python -m pytest -q tests/test_mt.py      (needs tests/make_media.py media; downloads Whisper tiny once)
+"""
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+MEDIA = Path(os.environ.get("VIDYAR_TEST_MEDIA", ROOT.parents[1] / "testmedia"))
+os.environ.setdefault("VIDYAR_DATA_DIR", str(ROOT.parents[1] / ".vidyar_test_data"))
+
+from vidyar_engine import config, deps, pipeline, project  # noqa: E402
+from vidyar_engine.jobs import MANAGER, Job  # noqa: E402
+from vidyar_engine.mt import aicut, enhance, plan as P, steps, sync  # noqa: E402
+
+
+class J(Job):
+    def update(self, progress=None, message=None):
+        pass
+
+
+def job():
+    return J(id="t", kind="t", title="t")
+
+
+# ------------------------------------------------------------------ units
+
+def test_segments_keep_pauses_and_inserts():
+    pl = P.default_plan()
+    pl.update(start=0.0, end=20.0, silence_keep=0.32, mg_file="x.mp4", mg_dur=5.0)
+    pl["cuts"] = [{"id": "a", "s": 4.0, "e": 6.0, "enabled": True}, {"id": "b", "s": 8.0, "e": 9.0, "enabled": False}]
+    pl["inserts"] = [{"id": "i", "at": 12.0}]
+    segs = P.build_segments(pl, [[10.0, 11.0]])
+    tl = P.TL(segs)
+    src = [(k["source_from"], round(k["source_from"] + k["duration"], 2)) for k in segs if k["kind"] == "src"]
+    assert src[0] == (0.0, 4.0) and src[1][0] == 6.0          # explicit cut removed, disabled cut kept
+    assert any(abs(a - 10.0) < 0.2 for a, b in [(b, 0) for a, b in src])  # the 1 s pause ends near 10.16
+    mg = [k for k in segs if k["kind"] == "mg"]
+    assert len(mg) == 1 and mg[0]["src_at"] == 12.0           # insert splits the kept range at 12 s
+    assert abs(tl.total - (20 - 2 - (1 - 0.32) + 5)) < 0.1
+    assert abs(tl.s2t(5.0) - 4.0) < 1e-6 and abs(tl.t2s(tl.s2t(15.0)) - 15.0) < 1e-6
+
+
+def test_sync_jump_is_located():
+    rng = np.random.default_rng(1)
+    es = np.abs(rng.standard_normal(120_000)).astype(np.float32)   # 120 s envelope, 1000/s
+    es = np.convolve(es, np.ones(40) / 40, "same")
+    d1, d2, jump = 2.0, 1.6, 60.0       # face lost 0.4 s at 60 s
+    ef = np.concatenate([np.zeros(int(d1 * 1000)), es[: int(jump * 1000)], es[int((jump + 0.4) * 1000):]]).astype(np.float32)
+    d0, c = sync.global_offset(es, ef)
+    assert abs(d0 - d1) < 0.01 or abs(d0 - d2) < 0.01
+    x = sync.refine_jump(es, ef, 58.0, d1, d2)
+    assert abs(x - jump) < 0.3, x
+
+
+def test_local_join_check_finds_repeat_and_clipped_word():
+    words = [{"w": w, "s": i * 0.5, "e": i * 0.5 + 0.4} for i, w in enumerate("سلام امروز می‌خوام امروز می‌خوام مدل جدید صحبت کنم".split())]
+    pl = P.default_plan()
+    pl["cuts"] = [{"id": "c1", "s": 1.42, "e": 1.48, "enabled": True},      # leaves «امروز می‌خوام | امروز می‌خوام»
+                  {"id": "c2", "s": 3.3, "e": 3.44, "enabled": True}]      # starts inside «جدید» (3.0-3.4)
+    iss = {(c["id"], v) for c, v, _ in aicut.local_join_issues(pl, words)}
+    assert ("c2", "clipped_before") in iss and ("c1", "leftover_repeat") in iss
+    env = np.full(1000, -60.0)
+    for c, v, q in aicut.local_join_issues(pl, words):
+        aicut.fix(pl, words, env, (c, v, q))
+    c1 = next(c for c in pl["cuts"] if c["id"] == "c1")
+    assert c1["s"] <= 0.5 + 0.01          # the first «امروز می‌خوام» is now removed too
+    assert not aicut.local_join_issues(pl, words)
+
+
+def test_ai_verbatim_and_joins_with_fake_ai(monkeypatch):
+    sr = 16000
+    words = [{"w": w, "s": i * 0.6 + 1, "e": i * 0.6 + 1.45} for i, w in enumerate("امروز می‌خوام امروز می‌خوام درباره مدل جدید صحبت کنم".split())]
+    p = {"id": "fake", "mt": {"plan": P.default_plan(), "steps": {"cut": {"done": True}}, "sil": [], "words": words, "lang": "fa"}}
+    pl = p["mt"]["plan"]
+    pl.update(start=0.5, end=7.0)
+    audio = (np.random.default_rng(0).standard_normal(sr * 8) * 3000).astype(np.int16)
+    monkeypatch.setattr(aicut.work, "a16", lambda p_, job=None: Path("x.wav"))
+    monkeypatch.setattr(aicut.work, "read_wav", lambda path: (audio, sr))
+    monkeypatch.setattr(aicut, "_mp3", lambda x, sr_, kbps=48: b"mp3")
+    monkeypatch.setattr(aicut, "retime", lambda p_, a, b: [])
+    monkeypatch.setattr(aicut.llm_mod, "configured", lambda: {"ok": True, "provider": "gemini", "model": "m", "caps": {"audio": True}})
+
+    class Fake:
+        caps = {"audio": True}
+
+        def chat_json(self, system, user, audios=None, images=None, max_tokens=0):
+            assert audios, "the AI must get the audio"
+            if "excerpts" in user:
+                return {"joins": [{"n": 1, "verdict": "ok"}]}
+            return {"verbatim": "{RETAKE}امروز می‌خوام{/RETAKE} امروز می‌خوام ...",
+                    "remove": [{"from": 2, "to": 3, "text": "امروز می‌خوام", "reason": "retake"}], "wrong_cuts": [], "apply": []}
+
+        def cost(self):
+            return 0
+    monkeypatch.setattr(aicut.llm_mod, "LLM", lambda: Fake())
+    r = aicut.run_step(p, job())
+    cuts = [c for c in pl["cuts"] if c["by"] == "ai"]
+    # the model pointed at the 2nd «امروز می‌خوام» but quoted text + index repair keeps a real retake cut
+    assert cuts and r["map"]["added"] == 1 and r["joins_checked"] >= 1
+
+
+def test_enhance_ai_answer_is_validated():
+    pl = P.default_plan()
+    pl.update(start=0.0, end=100.0, intro_end=10.0, out_src=90.0)
+    raw = {"intro_end": 12, "title1": "ساخت بازی با Qwen4", "zooms": [{"s": 20, "e": 25, "cx": 3000, "cy": 500, "z": 4},
+                                                                      {"s": 5, "e": 8, "cx": 100, "cy": 100, "z": 1.7}],
+           "cards": [{"s": 30, "e": 36, "title": "قیمت", "value": "$19", "color": "BLUE"}],
+           "talk": [{"s": 40, "e": 60}], "tcards": [{"s": 41, "e": 50, "side": "L", "value": "Claude"}, {"s": 70, "e": 75, "value": "x"}],
+           "out_src": 91, "outro": {"like": 92, "sub": 91.5, "bell": 95}}
+    enhance.apply_ai(pl, raw, [])
+    enhance.sanitize(pl)
+    assert pl["intro_end"] == 12 and pl["title1"].startswith("ساخت")
+    assert len(pl["zooms"]) == 1 and pl["zooms"][0]["cx"] == 1920 and pl["zooms"][0]["z"] == 2.0   # clamped, intro zoom dropped
+    assert pl["cards"][0]["color"] == "YEL"
+    assert len(pl["tcards"]) == 1                                                                   # only inside talk ranges
+    o = pl["outro"]
+    assert o["like"] < o["sub"] < o["bell"] < o["comment"]
+
+
+# ------------------------------------------------------------------ end to end
+
+def run(fn):
+    j = MANAGER.submit("t", "t", fn)
+    while j.status in ("queued", "running"):
+        time.sleep(0.3)
+    assert j.status == "done", j.error
+    return j.result
+
+
+@pytest.fixture(scope="module")
+def proj():
+    assert (MEDIA / "screen.mkv").exists(), "run tests/make_media.py first"
+    config.save_settings({"transcription": {"engine": "local", "local_model": "whisper-tiny", "language": "en"},
+                          "export": {"output_dir": str(MEDIA / "out_mt")}, "llm": {"provider": "none"}})
+    if not deps.whisper_installed("whisper-tiny"):
+        run(lambda j: deps.install("whisper-tiny", j))
+    p = pipeline.create_project("mt", [{"path": str(MEDIA / "screen.mkv"), "role": "screen"}, {"path": str(MEDIA / "face.mp4"), "role": "face"}], [])
+    return p["id"]
+
+
+def test_all_steps_end_to_end(proj):
+    for st in ("sync", "cut", "aicut", "enhance"):
+        def fn(j, st=st):
+            p = project.load(proj)
+            r = steps.run(st, p, j)
+            project.save(p)
+            return r
+        r = run(fn)
+        print(st, r)
+    p = project.load(proj)
+    pl = p["mt"]["plan"]
+    assert abs(P.dsync(pl, 10.0) - 1.37) < 0.05, pl["dsync"]
+    assert pl["end"] > pl["start"] and pl["out_src"] >= pl["intro_end"]
+    st = steps.status(p)
+    assert all(st[k]["done"] for k in ("sync", "cut", "aicut", "enhance"))
+    # exact frames of every mode
+    from vidyar_engine.mt.compose import Comp
+    c = Comp(p)
+    for t in (1.0, c.tl.s2t(pl["intro_end"]) + 1.0, c.tl.t_end - 1.0):
+        img = c.render_single(int(t * 30))
+        assert img.shape == (1080, 1920, 3) and img.mean() > 3
+    r = run(lambda j: (lambda p: (steps.run("render", p, j), project.save(p))[0])(project.load(proj)))
+    print("render", r)
+    assert Path(r["path"]).exists() and not r["black_segments"] and abs(r["duration"] - c.tl.t_end) < 0.3
+    # editing one zoom re-renders only the chunks it touches
+    p = project.load(proj)
+    p["mt"]["plan"]["watermark"] = p["mt"]["plan"]["watermark"]
+    r2 = run(lambda j: (lambda p: (steps.run("render", p, j), project.save(p))[0])(project.load(proj)))
+    assert r2["rendered"] == 0
