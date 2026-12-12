@@ -299,7 +299,6 @@ def ensure_taskbar(p: dict) -> dict:
         except Exception as e:  # noqa: BLE001
             log.warning("taskbar detection failed: %s", e)
             sc["taskbar_auto"] = {"px": 0, "confidence": 0}
-        project.save(p)
     return p
 
 

@@ -429,6 +429,12 @@ def spectral_flux(x: np.ndarray, sr: int, a: float, b: float) -> float:
     return float(np.mean(np.linalg.norm(np.diff(L, axis=0), axis=1)))
 
 
+def _real_word(r: dict, lang: str) -> bool:
+    """The recogniser heard a real (non-filler) word in this island: never cut it without an AI that listens."""
+    t = (r.get("text") or "").strip(" ،,.…")
+    return bool(t) and not is_filler(t, lang)
+
+
 def verify_islands(removals: list[dict], words: list[dict], wav16: str, lang: str, model_id: str = "") -> int:
     """Decide suspected filler islands. With an AI that can listen (e.g. Gemini) each short sound is judged in its
     context. Without one, nothing doubtful is cut automatically: the island stays as a disabled *suggestion*
@@ -451,6 +457,8 @@ def verify_islands(removals: list[dict], words: list[dict], wav16: str, lang: st
         ref = [v for v in ref if v < 90]
         med = float(np.median(ref)) if len(ref) >= 8 else 0.0
         for r in isl:
+            if _real_word(r, lang):
+                continue
             fl = spectral_flux(x, sr, r["s"] + 0.03, r["e"] - 0.03)
             r["flux"] = round(fl / med, 2) if med else None
             if med and r["e"] - r["s"] >= 0.28 and fl < 0.55 * med:
@@ -463,7 +471,7 @@ def verify_islands(removals: list[dict], words: list[dict], wav16: str, lang: st
         from . import transcribe
         model, _ = transcribe._local_model(model_id or transcribe.default_model(), "auto")
         for r in isl:
-            if r.get("decided"):
+            if r.get("decided") or _real_word(r, lang):
                 continue
             clip = x[int(max(0, r["s"] - 0.05) * sr): int((r["e"] + 0.05) * sr)]
             clip = np.concatenate([np.zeros(int(0.3 * sr), np.float32), clip, np.zeros(int(0.3 * sr), np.float32)])

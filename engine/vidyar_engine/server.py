@@ -562,6 +562,112 @@ def estimate(body: dict = Body(...)):
     return {"usd": 0}
 
 
+
+# ------------------------------------------------------------------ the mohtips method (step by step, timeline)
+
+_COMP: dict = {}
+
+
+def _mt_view(p: dict) -> dict:
+    from .mt import plan as P, steps
+    mt = P.ensure(p)
+    segs = P.build_segments(mt["plan"], mt["sil"])
+    tl = P.TL(segs)
+    words = [{"w": w["w"], "s": w["s"], "e": w["e"], "k": tl.kept((w["s"] + w["e"]) / 2)} for w in mt.get("words") or []]
+    m = project.master(p)
+    from .mt import work
+    f = work.face_src(p)
+    return {"plan": mt["plan"], "steps": steps.status(p), "segments": segs, "total": round(tl.t_end, 3), "sil": mt["sil"],
+            "words": words, "duration": m["probe"]["duration"], "screen": {"path": m["path"], "id": m["id"]},
+            "face": {"path": f["path"], "id": f["id"]} if f else None,
+            "sync_windows": (mt["steps"].get("sync") or {}).get("windows", []), "verbatim": mt.get("verbatim", {})}
+
+
+@app.get("/projects/{pid}/mt")
+def mt_get(pid: str):
+    return _mt_view(project.load(pid))
+
+
+@app.put("/projects/{pid}/mt/plan")
+def mt_put(pid: str, body: dict = Body(...)):
+    from .mt import plan as P
+
+    def f(p):
+        mt = P.ensure(p)
+        new = body.get("plan") or {}
+        for k, v in new.items():
+            if k in mt["plan"] or k == "locked":
+                mt["plan"][k] = v
+        pl = mt["plan"]
+        if pl.get("mg_file") and not pl.get("mg_dur"):
+            from .ffmpeg_utils import probe
+            try:
+                pl["mg_dur"] = float(probe(pl["mg_file"]).get("duration") or 0)
+            except Exception:
+                pl["mg_file"], pl["mg_dur"] = "", 0.0
+        P.ensure(p)
+    p = project.update(pid, f)
+    return _mt_view(p)
+
+
+@app.post("/projects/{pid}/mt/step/{step}")
+def mt_step(pid: str, step: str, body: dict = Body(default={})):
+    from .mt import steps
+    titles = {"sync": "سینک", "cut": "کات", "aicut": "کات حرفه‌ای با هوش مصنوعی", "enhance": "جذاب‌سازی", "render": "ساخت خروجی"}
+
+    def fn(p, job):
+        r = steps.run(step, p, job, body)
+        project.save(p, snapshot=step in ("cut", "aicut", "enhance"))
+        return r
+    return _pjob(pid, f"mt_{step}", titles.get(step, step), fn, heavy=step != "enhance")
+
+
+@app.get("/projects/{pid}/mt/frame")
+def mt_frame(pid: str, t: float = 0.0, w: int = 960):
+    """The exact compositor frame at timeline second t (JPEG)."""
+    import hashlib
+    import json as _json
+
+    import cv2
+    from .mt import plan as P
+    from .mt.compose import Comp
+    p = project.load(pid)
+    mt = P.ensure(p)
+    key = hashlib.sha1(_json.dumps([mt["plan"], mt["sil"]], sort_keys=True, default=str).encode()).hexdigest()
+    c = _COMP.get(pid)
+    if not c or c[0] != key:
+        _COMP.clear()
+        c = (key, Comp(p))
+        _COMP[pid] = c
+    comp = c[1]
+    i = max(0, min(comp.tl.nf - 1, int(round(t * P.FPS))))
+    img = comp.render_single(i)
+    if w and w < 1920:
+        img = cv2.resize(img, (w, int(w * 1080 / 1920)), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    from fastapi.responses import Response
+    return Response(buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/projects/{pid}/mt/waveform")
+def mt_waveform(pid: str, per_sec: int = 50):
+    """Peaks of the screen-recording audio (0..127 per bucket) for the timeline's audio track."""
+    import numpy as np
+    from .mt import work
+    p = project.load(pid)
+    path = work.a16(p)
+    cache = path.with_name(f"peaks_{per_sec}.json")
+    if cache.exists():
+        return JSONResponse(content=__import__("json").loads(cache.read_text()))
+    x, sr = work.read_wav(path)
+    hop = max(1, sr // per_sec)
+    n = len(x) // hop
+    a = np.abs(x[: n * hop].astype(np.int32)).reshape(n, hop).max(1)
+    peaks = np.clip(np.sqrt(a / 32768.0) * 127, 0, 127).astype(int).tolist()
+    out = {"per_sec": per_sec, "peaks": peaks}
+    cache.write_text(__import__("json").dumps(out))
+    return out
+
 # ------------------------------------------------------------------ media & files
 
 @app.get("/media")
