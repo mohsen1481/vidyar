@@ -172,7 +172,7 @@ def mix(p: dict, tl: P.TL, voice: Path, job=None) -> Path:
 
 
 def render_chunks(p: dict, comp, job, only: list[int] | None = None) -> dict:
-    cdir = work.wd(p) / "chunks"
+    cdir = work.wd(p) / f"chunks_{comp.H}"
     cdir.mkdir(exist_ok=True)
     nch = (comp.tl.nf + P.CH - 1) // P.CH
     files, rendered = [], 0
@@ -198,11 +198,26 @@ def render_chunks(p: dict, comp, job, only: list[int] | None = None) -> dict:
     return {"chunks": nch, "rendered": rendered, "files": [str(f) for f in files]}
 
 
-def out_path(p: dict) -> Path:
+def out_path(p: dict, h: int = 1080) -> Path:
     d = config.get("export.output_dir") or str(Path(work.screen_src(p)["path"]).parent)
     Path(d).mkdir(parents=True, exist_ok=True)
-    name = re.sub(r"[^\w\-\u0600-\u06FF]+", "_", p.get("name") or "mohtips_edit").strip("_") or "mohtips_edit"
-    return Path(d) / f"{name}_1080p.mp4"
+    name = re.sub(r"[^\w\-\u0600-\u06FF]+", "_", p.get("name") or "edit").strip("_") or "edit"
+    name = re.sub(r"_(720|1080|1440|2160|4k)p?$", "", name, flags=re.I)
+    return Path(d) / f"{name}_{'4K' if h >= 2160 else str(h) + 'p'}.mp4"
+
+
+def allowed_heights(p: dict) -> list[int]:
+    """720/1080/1440 always; 4K only when the screen recording is 4K (no blown-up picture)."""
+    sh = int((work.screen_src(p).get("probe") or {}).get("height") or 1080)
+    return [h for h in P.EXPORT_HEIGHTS if h < 2160 or sh >= 2000]
+
+
+def estimate(p: dict, h: int) -> dict:
+    """Rough render time (s) on this machine: measured 1080p speed scaled by pixels."""
+    mt = P.ensure(p)
+    tl = P.TL(P.build_segments(mt["plan"], mt["sil"]))
+    sp = float(config.get("perf.mt_sec_per_out_sec_1080", 2.5) or 2.5)
+    return {"seconds": round(tl.t_end * sp * (h / 1080) ** 2), "duration": round(tl.t_end, 1)}
 
 
 def qc(final: Path, voice: Path, mixf: Path, tl: P.TL, wd: Path) -> dict:
@@ -236,6 +251,15 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     if not pl.get("out_src"):
         from . import enhance
         enhance.run_step(p, job.sub(0, 0.05), {"use_ai": False})
+    if opts.get("height"):
+        pl["export_h"] = int(opts["height"])
+    if pl.get("export_h", 1080) not in allowed_heights(p):
+        pl["export_h"] = 1080
+    try:   # every kept piece is checked for sync once more with the final cuts
+        from .sync import verify_segments
+        verify_segments(p)
+    except Exception:  # noqa: BLE001
+        pass
     review = None
     from . import visual
     if visual.can_see() and opts.get("review", True) and opts.get("chunks") is None:
@@ -244,8 +268,14 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
             review = visual.review_frames(p, llm_mod.LLM(), job.sub(0, 0.08))
         except Exception as e:  # noqa: BLE001
             review = {"error": str(e)[:160]}
-    comp = Comp(p)
+    import time as _time
+    t_start = _time.time()
+    comp = Comp(p, pl["export_h"])
     tl = comp.tl
+    if comp.MGFX:
+        job.update(0.01, "ساخت موشن‌گرافیک")
+        comp.ensure_mgfx(job.sub(0.01, 0.2))
+        comp = Comp(p, pl["export_h"])
     job.update(0.02, "ساخت صدای کات‌شده")
     voice = build_voice(p, tl, job)
     job.update(0.05, "میکس صدا و موسیقی")
@@ -258,7 +288,7 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     wd = work.wd(p)
     lst = wd / "concat.txt"
     lst.write_text("".join(f"file '{Path(f).as_posix()}'\n" for f in ch["files"]), "utf-8")
-    final = out_path(p)
+    final = out_path(p, comp.H)
     r = work.run([ffmpeg_path(), "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-i", str(mixf), "-map", "0:v", "-map", "1:a",
                   "-c:v", "copy", "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(final)], job)
     if r.returncode:
@@ -269,7 +299,10 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
         q.update(json.loads((wd / f"{mixf.stem}.json").read_text("utf-8")))
     except Exception:
         pass
-    rep = {"path": str(final), "chunks": ch["chunks"], "rendered": ch["rendered"], **q, "frame_review": review}
+    rep = {"path": str(final), "chunks": ch["chunks"], "rendered": ch["rendered"], **q, "frame_review": review, "height": comp.H}
+    if ch["rendered"] == ch["chunks"] and tl.t_end > 5:   # learn this machine's speed for the time estimate
+        sp_ = (_time.time() - t_start) / tl.t_end / (comp.H / 1080) ** 2
+        config.save_settings({"perf": {"mt_sec_per_out_sec_1080": round(sp_, 2)}})
     mt["steps"]["render"] = {"report": rep}
     p.setdefault("renders", []).append({"path": str(final), "at": __import__("time").time(), "kind": "mt"})
     return rep

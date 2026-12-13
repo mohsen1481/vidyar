@@ -15,11 +15,23 @@ CH = 600            # frames per render chunk
 SILENCE_KEEP = 0.32
 MUSIC_UNDER = 23.5
 
-LISTS = ("cuts", "protect", "inserts", "talk", "broll", "chapters", "zooms", "cards", "tcards", "media")
+LISTS = ("cuts", "protect", "inserts", "talk", "broll", "chapters", "zooms", "cards", "tcards", "media", "mg_segs", "sync_fix")
 
 
 def uid() -> str:
     return uuid.uuid4().hex[:8]
+
+
+BG_PRESETS = {
+    "purple": {"style": "glow", "top": "#10051E", "bottom": "#1E0932", "glow1": "#7828D2", "glow2": "#AA1E96", "glow3": "#3C146E"},
+    "navy": {"style": "glow", "top": "#040A1E", "bottom": "#0A1A3A", "glow1": "#1E5ADC", "glow2": "#00A0C8", "glow3": "#142864"},
+    "teal": {"style": "glow", "top": "#03141A", "bottom": "#06262C", "glow1": "#00B49B", "glow2": "#2878C8", "glow3": "#0A3C46"},
+    "sunset": {"style": "glow", "top": "#1A0710", "bottom": "#2A0C14", "glow1": "#E0503C", "glow2": "#C8287A", "glow3": "#5A1428"},
+    "forest": {"style": "glow", "top": "#06140C", "bottom": "#0C2416", "glow1": "#30A46C", "glow2": "#9AC832", "glow3": "#143C24"},
+    "graphite": {"style": "linear", "top": "#111114", "bottom": "#24242A", "glow1": "#4A4A55", "glow2": "#2E2E36", "glow3": "#1A1A20"},
+    "midnight": {"style": "mesh", "top": "#07060F", "bottom": "#121027", "glow1": "#6E56CF", "glow2": "#0090FF", "glow3": "#E5484D"},
+}
+EXPORT_HEIGHTS = (720, 1080, 1440, 2160)
 
 
 def default_plan() -> dict:
@@ -47,6 +59,13 @@ def default_plan() -> dict:
         "media": [],                      # {id, s, e, path, kind: image|video, note, label, mode: window|full, src}
         "outro": {"like": 0.0, "sub": 0.0, "bell": 0.0, "comment": 0.0, "comment_text": "نظرتون رو حتماً زیر ویدیو بنویسید"},
         "splits": [],                     # razor marks on the timeline (source seconds), UI only
+        "aoff": {"screen": 0.0, "face": 0.0},   # audio start - video start inside each file (s)
+        "sync_fix": [],                   # {id, s, e, d, by}  local face offset overriding dsync (per kept piece / by hand)
+        "sync_check": [],                 # {s, e, d, corr, ok}  measured after the cuts (shown on the timeline)
+        "bg": dict(BG_PRESETS["purple"], preset="purple"),
+        "export_h": 1080,
+        "mg_segs": [],                    # {id, s, e, scenes:[{type,data,s,e (source s)}], style:{...}, why, by}
+        "directives": [],                 # what was understood from the notes and what was done
         "music_under": MUSIC_UNDER,
         "screen_rows": 1032,              # rows of the 1920x1080-scaled screen that are shown (taskbar cropped)
     }
@@ -64,6 +83,8 @@ def ensure(p: dict) -> dict:
     mt.setdefault("steps", {})
     mt.setdefault("sil", [])
     mt.setdefault("pool", [])            # user images/videos to show, with a description: placed by the enhance step
+    if not isinstance(pl.get("bg"), dict) or "top" not in pl["bg"]:
+        pl["bg"] = dict(BG_PRESETS["purple"], preset="purple")
     if pl.get("watermark") == "mohtips":   # older projects: no personal name on the video
         pl["watermark"] = ""
     return mt
@@ -170,6 +191,10 @@ class TL:
 
 
 def dsync(pl: dict, s: float) -> float:
+    """face_time(audio) = s + dsync. A local fix (measured per kept piece, or set by hand) wins over the global map."""
+    for f in pl.get("sync_fix") or []:
+        if f["s"] <= s < f["e"]:
+            return float(f["d"])
     ds = pl.get("dsync") or []
     if not ds:
         return 0.0

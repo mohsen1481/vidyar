@@ -158,8 +158,11 @@ def rule_intro_end(pl: dict, sents: list[dict], act: dict) -> None:
 
 
 def rule_titles(p: dict, pl: dict, sents: list[dict]) -> None:
-    notes = (p.get("notes") or "").strip()
-    first = notes.splitlines()[0].strip() if notes else ""
+    from .directives import content_notes, is_instruction
+    notes = content_notes(p.get("notes") or "").strip()
+    first = notes.split(" . ")[0].strip() if notes else ""
+    if first and is_instruction(first):
+        first = ""
     if first and len(first) <= 40 and not pl.get("title1"):
         pl["title1"] = first
     if not pl.get("title1") and notes:   # the topic as the presenter spelled it in his notes, if he says it in the intro
@@ -181,7 +184,8 @@ def rule_titles(p: dict, pl: dict, sents: list[dict]) -> None:
 def rule_broll(p: dict, pl: dict, act: dict, tl: P.TL) -> None:
     """Intro b-roll: the results that play later in the recording, each in a window with a red label."""
     from ..director import note_label
-    notes = p.get("notes") or ""
+    from .directives import content_notes
+    notes = content_notes(p.get("notes") or "")
     t_a = tl.t2s(tl.s2t(pl["start"]) + 7.0)          # after the title (shown in the first ~6.8 s)
     t_b = pl["intro_end"] - 0.3
     if t_b - t_a < 3.0:
@@ -198,9 +202,6 @@ def rule_broll(p: dict, pl: dict, act: dict, tl: P.TL) -> None:
             crop = [int(x0 * 1920), int(y0 * 1080), int((x1 - x0) * 1920), int((y1 - y0) * 1080)]
             kind = "vert" if crop[3] > crop[2] * 1.2 else "scr"
             clips.append({"src": round(a, 2), "crop": crop, "kind": kind, "label": note_label(notes, txt)})
-    mg, mg_dur = pl.get("mg_file"), float(pl.get("mg_dur") or 0)
-    if mg and mg_dur > 4:
-        clips.insert(0, {"src": 1.0, "crop": [0, 0, 1920, 1080], "kind": "mg", "label": "ساخته‌شده با هوش مصنوعی"})
     if not clips:
         return
     span = t_b - t_a
@@ -470,7 +471,10 @@ def rule_media(p: dict, pl: dict, sents: list[dict]) -> None:
 def sanitize(pl: dict) -> None:
     """House rules that always hold: no zoom/card in intro, talk, outro, vertical window or MG insert ranges; ranges in
     order and inside the video; outro times increasing."""
-    bad = [(pl["start"], pl["intro_end"]), (pl["out_src"], pl["end"] + 5)] + [(t["s"], t["e"]) for t in pl["talk"]]
+    bad = [(pl["start"], pl["intro_end"]), (pl["out_src"], pl["end"] + 5)] + [(t["s"], t["e"]) for t in pl["talk"]] + \
+        [(g["s"], g["e"]) for g in pl.get("mg_segs") or []]
+    pl["talk"] = [t for t in pl["talk"] if not any(t["s"] < g["e"] and t["e"] > g["s"] for g in pl.get("mg_segs") or [])]
+    pl["broll"] = [b for b in pl["broll"] if not any(b["s"] < g["e"] and b["e"] > g["s"] for g in pl.get("mg_segs") or [])]
     if pl.get("vert"):
         bad.append((pl["vert"]["s"], pl["vert"]["e"]))
     pl["zooms"] = [z for z in pl["zooms"] if not any(z["s"] < b and z["e"] > a for a, b in bad)]
@@ -513,7 +517,7 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     rule_intro_end(pl, sents, act)
     rule_titles(p, pl, sents)
     rule_vert(pl, act)
-    rule_inserts(pl, sents, act)
+    pl["inserts"] = [x for x in pl.get("inserts") or [] if x.get("by") == "user"]
     tl = P.TL(P.build_segments(pl, mt["sil"]))
     rule_broll(p, pl, act, tl)
     rule_zooms(pl, act, sents)
@@ -521,7 +525,6 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     rule_cards(pl, sents)
     pl["chapters"], pl["tcards"] = [], []
     pl["sample_pill"] = {"text": "نمونه ویدیو", "s": round(pl["inserts"][0]["at"] - 3.5, 3)} if pl["inserts"] else {"text": "", "s": 0.0}
-    rule_media(p, pl, sents)
     engine = "rules"
     engine_notes: dict = {}
     conf = llm_mod.configured()
@@ -544,12 +547,20 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     for k, items in mine.items():
         ids = {x["id"] for x in pl[k]}
         pl[k] += [x for x in items if x["id"] not in ids]
-    ids = {x["id"] for x in pl["media"]}
-    pl["media"] += [x for x in mine_media if x["id"] not in ids]
+    pl["media"] = mine_media + [m for m in pl.get("media") or [] if m.get("by") != "user"]
+    # the notes, understood: files shown where he talks about them, motion graphics where he asked for them
+    from . import directives
+    job.update(0.97, "اجرای دستورهای توضیحات")
+    try:
+        directives.apply(p, sents, job, use_ai=opts.get("use_ai", True))
+    except Exception as e:  # noqa: BLE001
+        log.warning("notes could not be applied: %s", e)
+        pl["directives"] = [{"text": "", "action": "none", "done": False, "what": f"خطا در اجرای توضیحات: {str(e)[:120]}"}]
     sanitize(pl)
     rep = {"engine": engine, "intro_end": pl["intro_end"], "out_src": pl["out_src"], "title": pl["title1"],
            "broll": len(pl["broll"]), "talk": len(pl["talk"]), "chapters": len(pl["chapters"]), "zooms": len(pl["zooms"]),
            "cards": len(pl["cards"]) + len(pl["tcards"]), "vert": bool(pl.get("vert")), "inserts": len(pl["inserts"]),
-           "media": len(pl.get("media") or []), "media_pool": len(mt.get("pool") or []), **engine_notes}
+           "media": len(pl.get("media") or []), "media_pool": len(mt.get("pool") or []), "mg_segs": len(pl.get("mg_segs") or []),
+           "directives": pl.get("directives") or [], **engine_notes}
     mt["steps"]["enhance"] = {"report": rep}
     return rep

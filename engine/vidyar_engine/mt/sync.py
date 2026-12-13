@@ -7,6 +7,8 @@ are silence/music and are ignored. Face track: Haar cascade every 4 s on the fac
 """
 from __future__ import annotations
 
+import logging
+
 import json
 import subprocess
 
@@ -16,6 +18,7 @@ from ..ffmpeg_utils import ffmpeg_path, popen_kwargs
 from . import plan as P
 from . import work
 
+log = logging.getLogger("vidyar.mt.sync")
 MIN_CORR = 0.2
 
 
@@ -115,7 +118,7 @@ def compute(p: dict, job=None) -> dict:
     del A, B
     d0, c0 = global_offset(es, ef)
     dur = len(es) / 1000
-    L, step = (25.0, 80.0) if dur > 240 else (15.0, 20.0)
+    L, step = 15.0, 20.0          # a window every 20 s: a short dropped stretch can not hide between two checks
     wins = []
     starts = list(np.arange(min(25.0, dur * 0.1), dur - L - 2, step))
     if dur - L - 1 > (starts[-1] + L / 2 if starts else 0):   # always cover the end of the recording too
@@ -200,11 +203,77 @@ def facetrack(p: dict, job=None) -> list[list[float]]:
     return res
 
 
+def verify_segments(p: dict, job=None) -> dict:
+    """After the cuts: every kept piece is checked on its own (the face audio must match the screen audio at the offset
+    used there). A consistent deviation is fixed for that piece only; the result is shown on the timeline."""
+    mt = P.ensure(p)
+    pl = mt["plan"]
+    b16 = work.b16(p)
+    if b16 is None or not pl.get("dsync"):
+        pl["sync_check"] = []
+        return {"checked": 0, "fixed": 0, "low": 0}
+    A, _ = work.read_wav(work.a16(p))
+    B, _ = work.read_wav(b16)
+    es, ef = env(A), env(B)
+    del A, B
+    jumps = [d[0] for d in pl["dsync"][:-1]]
+    pieces = []
+    for k in P.build_segments(pl, mt["sil"]):   # kept pieces, split where the camera offset jumps
+        if k["kind"] != "src":
+            continue
+        a, b = k["source_from"], k["source_from"] + k["duration"]
+        for j in jumps:
+            if a + 0.5 < j < b - 0.5:
+                pieces.append((a, j))
+                a = j
+        pieces.append((a, b))
+    user = [f for f in pl.get("sync_fix") or [] if f.get("by") == "user"]
+    pl["sync_fix"] = list(user)
+    checks, fixed, low = [], 0, 0
+    for n, (a, b) in enumerate(pieces):
+        if job is not None and n % 10 == 0:
+            job.update(n / max(1, len(pieces)), "بررسی سینک هر تکه بعد از کات")
+        if any(f["s"] <= a and b <= f["e"] for f in user):
+            continue
+        L = min(10.0, b - a)
+        if L < 2.5:
+            continue
+        st = a + (b - a - L) / 2
+        exp = P.dsync(pl, st + L / 2)
+        d, c = window(es, ef, st, L, exp, 0.6)
+        if d is None:
+            continue
+        ok = c >= 0.35
+        item = {"s": round(a, 3), "e": round(b, 3), "d": round(d, 4), "exp": round(exp, 4), "corr": round(c, 2), "ok": bool(ok)}
+        if ok and abs(d - exp) > 0.03:
+            # confirm with a second, independent window before changing anything
+            st2 = a + 0.2 if st > a + 0.5 else min(b - L, st + L / 2)
+            d2, c2 = window(es, ef, st2, min(L, b - st2), exp, 0.6) if b - st2 >= 2.5 else (None, 0)
+            if d2 is not None and c2 >= 0.3 and abs(d2 - d) < 0.02:
+                pl["sync_fix"].append({"id": P.uid(), "s": item["s"], "e": item["e"], "d": round((d + d2) / 2, 4), "by": "auto"})
+                item["fixed"] = True
+                fixed += 1
+        if not ok:
+            low += 1
+        checks.append(item)
+    pl["sync_check"] = checks
+    return {"checked": len(checks), "fixed": fixed, "low": low}
+
+
 def run_step(p: dict, job) -> dict:
     mt = P.ensure(p)
     pl = mt["plan"]
+    f = work.face_src(p)
+    pl["aoff"] = {"screen": work.aoff(work.screen_src(p)), "face": work.aoff(f) if f else 0.0}
+    for which in ("screen", "face"):   # light previews that always play (any format, any size)
+        try:
+            work.make_proxy(p, which, job)
+        except Exception as e:  # noqa: BLE001
+            log.warning("proxy %s failed: %s", which, e)
     r = compute(p, job.sub(0, 0.6))
     pl["dsync"] = r["dsync"]
+    pl["sync_fix"] = [x for x in pl.get("sync_fix") or [] if x.get("by") == "user"]
+    r["aoff"] = pl["aoff"]
     (work.wd(p) / "face_track.json").unlink(missing_ok=True)
     tr = facetrack(p, job.sub(0.6, 0.8))
     r["faces"] = len(tr)

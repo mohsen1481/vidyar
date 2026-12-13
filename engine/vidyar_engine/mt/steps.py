@@ -44,6 +44,12 @@ def run(step: str, p: dict, job, opts: dict | None = None) -> dict:
     else:
         from . import finish
         r = finish.run_step(p, job, opts)
+    if step in ("cut", "aicut") and (mt["steps"].get("sync") or {}).get("done"):
+        try:   # every kept piece checked for sync with the new cuts
+            from .sync import verify_segments
+            r["sync_check"] = verify_segments(p, job)
+        except Exception as e:  # noqa: BLE001
+            r["sync_check"] = {"error": str(e)[:120]}
     s = mt["steps"].setdefault(step, {})
     s["done"], s["stale"], s["at"] = True, False, time.time()
     # re-running an earlier step makes the later ones out of date (their result is kept, shown as "to redo")

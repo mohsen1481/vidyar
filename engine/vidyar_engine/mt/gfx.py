@@ -136,26 +136,62 @@ def blit4(dst, spr, x, y):
     oc = (s[..., :3] * sa + d[..., :3] * da * (1 - sa)) / np.maximum(oa, 1e-6)
     dst[y:y + h, x:x + w] = np.concatenate([oc, oa * 255], -1).astype(np.uint8)
 
-def card_rgba(title, value, sub, accent, w=380, vsize=78, tsize=30):
-    """Info card: small title, big value (Lalezar if Persian), sub line; dark fill, accent outline + bar."""
-    t = text_rgba(title, 'v7', tsize, (225, 215, 240)) if title else None
-    v = text_rgba(value, 'laz' if AR.search(value) else 'v9', vsize, accent) if value else None
-    s = text_rgba(sub, 'v6', tsize - 4, (200, 190, 220)) if sub else None
-    parts = [p for p in (t, v, s) if p is not None]
-    w = max(w, max(p.shape[1] for p in parts) + 50)
-    h = sum(p.shape[0] for p in parts) + 36
-    out = rrect_rgba(w, h, 24, (20, 8, 36, 236), outline=tuple(accent) + (255,), width=3)
-    blit4(out, rrect_rgba(8, h - 40, 4, tuple(accent) + (255,)), w - 22, 20)
-    y = 16
+def card_rgba(title, value, sub, accent, w=380, vsize=78, tsize=30, k=1.0):
+    """Info card: small title, big value (Lalezar if Persian), sub line; dark fill, accent outline + bar. k = scale."""
+    q = lambda x: max(1, int(round(x * k)))
+    t = text_rgba(title, 'v7', q(tsize), (225, 215, 240)) if title else None
+    v = text_rgba(value, 'laz' if AR.search(value) else 'v9', q(vsize), accent) if value else None
+    s = text_rgba(sub, 'v6', q(tsize - 4), (200, 190, 220)) if sub else None
+    parts = [p for p in (t, v, s) if p is not None] or [text_rgba(' ', 'v7', q(tsize), WHT)]
+    w = max(q(w), max(p.shape[1] for p in parts) + q(50))
+    h = sum(p.shape[0] for p in parts) + q(36)
+    out = rrect_rgba(w, h, q(24), (20, 8, 36, 236), outline=tuple(accent) + (255,), width=q(3))
+    blit4(out, rrect_rgba(q(8), h - q(40), q(4), tuple(accent) + (255,)), w - q(22), q(20))
+    y = q(16)
     for p in parts:
-        blit4(out, p, (w - 14 - p.shape[1]) // 2, y); y += p.shape[0]
+        blit4(out, p, (w - q(14) - p.shape[1]) // 2, y); y += p.shape[0]
     return out
 
-def pill_rgba(text, dot=YEL, size=30, h=60, fill=(18, 7, 32, 235)):
-    """Dark capsule with a coloured dot on the right (RTL) — chapter/label pill."""
-    t = text_rgba(text, 'v7', size, WHT)
-    w = t.shape[1] + 80
-    out = rrect_rgba(w, h, h // 2, fill, outline=(255, 255, 255, 40), width=2)
-    blit4(out, rrect_rgba(16, 16, 8, tuple(dot) + (255,)), w - 34, (h - 16) // 2)
-    blit4(out, t, w - 50 - t.shape[1], (h - t.shape[0]) // 2 + 1)
+def pill_rgba(text, dot=YEL, size=30, h=60, fill=(18, 7, 32, 235), k=1.0):
+    """Dark capsule with a coloured dot on the right (RTL) — chapter/label pill. k = scale."""
+    q = lambda x: max(1, int(round(x * k)))
+    t = text_rgba(text, 'v7', q(size), WHT)
+    h = q(h)
+    w = t.shape[1] + q(80)
+    out = rrect_rgba(w, h, h // 2, fill, outline=(255, 255, 255, 40), width=q(2))
+    blit4(out, rrect_rgba(q(16), q(16), q(8), tuple(dot) + (255,)), w - q(34), (h - q(16)) // 2)
+    blit4(out, t, w - q(50) - t.shape[1], (h - t.shape[0]) // 2 + 1)
     return out
+
+
+def _rgb(hx):
+    hx = str(hx).lstrip('#')
+    return np.array([int(hx[i:i + 2], 16) for i in (0, 2, 4)], np.float32)
+
+
+def background_spec(w, h, bg, seed=1):
+    """Brand background of any size from a spec {style: glow|linear|radial|mesh, top, bottom, glow1..3}.
+    Computed small and upscaled (smooth gradients), light grain against banding."""
+    lw, lh = 480, 270
+    y = np.linspace(0, 1, lh, dtype=np.float32)[:, None, None]
+    top, bot = _rgb(bg.get('top', '#10051E')), _rgb(bg.get('bottom', '#1E0932'))
+    img = np.repeat(top * (1 - y) + bot * y, lw, axis=1)
+    yy, xx = np.mgrid[0:lh, 0:lw].astype(np.float32)
+    xx, yy = xx * (1920 / lw), yy * (1080 / lh)
+    g1, g2, g3 = (_rgb(bg.get(k, '#000000')) for k in ('glow1', 'glow2', 'glow3'))
+    st = bg.get('style', 'glow')
+    if st == 'glow':
+        glows = [(260, 160, 780, g1, .40), (1720, 980, 720, g2, .28), (1000, 560, 1100, g3, .25)]
+    elif st == 'radial':
+        glows = [(960, 480, 1300, g1, .45), (960, 1080, 900, g3, .25)]
+    elif st == 'mesh':
+        glows = [(0, 0, 900, g1, .45), (1920, 0, 900, g2, .35), (1920, 1080, 900, g3, .35), (0, 1080, 900, g2, .25)]
+    else:
+        glows = [(1920, 0, 1600, g1, .18)]
+    for cx, cy, r, col, a in glows:
+        gg = np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * (r / 2) ** 2))[..., None] * a
+        img = img * (1 - gg) + col * gg
+    big = cv2.resize(np.clip(img, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_CUBIC)
+    rng = np.random.default_rng(seed)
+    noise = rng.integers(-2, 3, size=(h, w, 1), dtype=np.int16)
+    return np.clip(big.astype(np.int16) + noise, 0, 255).astype(np.uint8)

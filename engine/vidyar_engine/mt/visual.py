@@ -39,7 +39,8 @@ def _jpg(img_rgb: np.ndarray, w: int = 960, q: int = 80) -> bytes:
 
 def screen_frame(p: dict, t: float) -> np.ndarray:
     from .compose import Dec
-    d = Dec(work.screen_src(p)["path"], t, 1, "scale=1920:1080", 1920, 1080)
+    ao = (P.ensure(p)["plan"].get("aoff") or {}).get("screen", 0.0)
+    d = Dec(work.screen_src(p)["path"], work.vpos(t, ao), 1, "scale=1920:1080", 1920, 1080)
     f = d.read().copy()
     d.close()
     return f
@@ -215,7 +216,7 @@ def review_frames(p: dict, client, job=None, rounds: int = 2) -> dict:
     todo = None
     tried: set = set()
     for rnd in range(rounds):
-        comp = Comp(p)
+        comp = Comp(p, 540, still=True)
         pts = control_points(pl, comp.tl)
         if todo is not None:
             pts = [x for x in pts if (x["kind"], x.get("ref")) in todo]
@@ -304,7 +305,7 @@ def lipsync(p: dict, job=None, windows: int = 8, win: float = 10.0) -> dict:
         if x1 - x0 < 4 or y1 - y0 < 3:
             continue
         prev, mou = None, []
-        for _, fr in stream_frames(f["path"], AFPS, W, H, gray=True, start=max(0.0, ft), duration=d):
+        for _, fr in stream_frames(f["path"], AFPS, W, H, gray=True, start=max(0.0, work.vpos(ft, (pl.get("aoff") or {}).get("face", 0.0))), duration=d):
             g = fr.astype(np.float32)
             mou.append(0.0 if prev is None else float(np.abs(g - prev)[y0:y1, x0:x1].mean() - 0.6 * np.abs(g - prev).mean()))
             prev = g
@@ -324,6 +325,7 @@ def fix_lipsync(p: dict, job=None, tol: float = 0.045) -> dict:
     r = lipsync(p, job)
     pl = P.ensure(p)["plan"]
     if r.get("ok") and abs(r["lag"]) >= tol and r["spread"] < 0.06 and pl.get("dsync"):
+        # picture consistently early/late against the sound (camera audio/video offset): shift the face picture
         for d in pl["dsync"]:
             d[1] = round(d[1] + r["lag"], 4)
         r["fixed"] = r["lag"]
