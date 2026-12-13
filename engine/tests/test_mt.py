@@ -2,6 +2,7 @@
 
 run:  python -m pytest -q tests/test_mt.py      (needs tests/make_media.py media; downloads Whisper tiny once)
 """
+import json
 import os
 import sys
 import time
@@ -165,7 +166,7 @@ def test_frame_review_and_zoom_refine_with_fake_vision(monkeypatch):
     monkeypatch.setattr(visual, "screen_frame", lambda p_, t: frame)
 
     class FakeComp:
-        def __init__(self, p_):
+        def __init__(self, p_, *a, **k):
             self.tl = P.TL([{"kind": "src", "source_from": 0.0, "duration": 60.0, "timeline_at": 0.0}])
 
         def render_single(self, i):
@@ -207,6 +208,67 @@ def test_media_from_description_and_no_name_on_video():
     p = {"id": "m", "notes": "", "mt": {"plan": pl, "pool": [{"id": "a1", "path": "/x/bh.mp4", "kind": "video", "dur": 6.0, "note": "شبیه سازی سیاه چاله"}]}}
     enhance.rule_media(p, pl, sents)
     assert len(pl["media"]) == 1 and abs(pl["media"][0]["s"] - 1.4) < 0.6 and pl["media"][0]["e"] - pl["media"][0]["s"] <= 6.1
+
+
+def _sents(text, t0=0.0, step=0.5):
+    words = [{"w": w, "s": t0 + i * step, "e": t0 + i * step + 0.4} for i, w in enumerate(text.split())]
+    return [{"i": 0, "s": words[0]["s"], "e": words[-1]["e"], "text": text, "words": words}]
+
+
+def test_notes_place_video_where_he_talks_about_it(monkeypatch):
+    from vidyar_engine.mt import directives
+    monkeypatch.setattr(directives.llm_mod, "configured", lambda: {"ok": False})
+    pl = P.default_plan()
+    pl.update(start=0.0, end=60.0, intro_end=20.0, out_src=55.0, mg_file="/x/demo.mp4", mg_dur=6.0)
+    sents = _sents("سلام دوستان امروز می‌خوام درباره‌ی مدل جدید کوان چهار صحبت کنم که خیلی سریع‌تره و بعد می‌ریم سراغ ثبت نام")
+    p = {"id": "d", "notes": "اول ویدیو که دارم درباره‌ی مدل جدید کوئن چهار حرف میزنم این ویدیو رو نشون بده", "mt": {"plan": pl}}
+    rep = directives.apply(p, sents, use_ai=False)
+    assert rep[0]["done"] and rep[0]["action"] == "show_file"
+    m = pl["media"][0]
+    assert abs(m["s"] - 2.5) < 1.0 and m["path"] == "/x/demo.mp4" and m["e"] - m["s"] <= 6.01   # at «مدل جدید کوان چهار», 6 s long
+    assert not pl["inserts"]                     # not pushed after the intro any more
+
+
+def test_notes_make_motion_graphics_without_face(monkeypatch):
+    from vidyar_engine.mt import directives
+    monkeypatch.setattr(directives.llm_mod, "configured", lambda: {"ok": False})
+    pl = P.default_plan()
+    pl.update(start=0.0, end=60.0, intro_end=20.0, out_src=55.0)
+    sents = _sents("سلام دوستان امروز درباره‌ی مدل جدید کوان چهار صحبت می‌کنیم این مدل خیلی سریع‌تر از نسخه قبلیه و قیمتش هم ارزون‌تره")
+    p = {"id": "d", "notes": "اول ویدیو با حرف‌هام موشن گرافیک تمام صفحه بساز. موضوع کوئن چهار است", "mt": {"plan": pl}}
+    rep = directives.apply(p, sents, use_ai=False)
+    g = pl["mg_segs"][0]
+    assert rep[0]["done"] and g["s"] < 3 and g["e"] == 20.0 and g["scenes"]
+    assert g["scenes"][0]["s"] == g["s"] and g["scenes"][-1]["e"] == g["e"]
+    assert "کوئن" in json.dumps(g["scenes"], ensure_ascii=False)          # spelling from the notes, not the recogniser
+    from vidyar_engine.mt.enhance import rule_titles
+    rule_titles(p, pl, sents)
+    assert "بساز" not in pl["title1"] and "حرف" not in pl["title1"]       # instructions never become the title
+
+
+def test_background_presets_and_sizes():
+    from vidyar_engine.mt.gfx import background_spec
+    for k, v in P.BG_PRESETS.items():
+        img = background_spec(640, 360, v)
+        assert img.shape == (360, 640, 3) and 2 < img.mean() < 200, k
+    assert P.EXPORT_HEIGHTS == (720, 1080, 1440, 2160)
+
+
+def test_dsync_local_fix_wins():
+    pl = P.default_plan()
+    pl["dsync"] = [[1e9, 2.0, 0.0, 0.0]]
+    pl["sync_fix"] = [{"id": "a", "s": 10.0, "e": 20.0, "d": 2.08, "by": "auto"}]
+    assert P.dsync(pl, 5.0) == 2.0 and P.dsync(pl, 15.0) == 2.08
+
+
+def test_style_from_reference_pixels(tmp_path):
+    import subprocess
+    from vidyar_engine.mt import style
+    f = tmp_path / "ref.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x102030:s=320x180:d=4,drawbox=x=40:y=40:w=120:h=60:c=0xFFC800:t=fill",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(f)], check=True)
+    st = style.pixels(str(f))
+    assert style._lum(st["bg"]) < 80 and st["text"] == "#FFFFFF" and st["pace"] in ("slow", "medium", "fast")
 
 # ------------------------------------------------------------------ end to end
 
@@ -250,11 +312,16 @@ def test_all_steps_end_to_end(proj):
     for t in (1.0, c.tl.s2t(pl["intro_end"]) + 1.0, c.tl.t_end - 1.0):
         img = c.render_single(int(t * 30))
         assert img.shape == (1080, 1920, 3) and img.mean() > 3
-    r = run(lambda j: (lambda p: (steps.run("render", p, j), project.save(p))[0])(project.load(proj)))
+    for h in (720, 1440):
+        img = Comp(p, h).render_single(30)
+        assert img.shape == (h, int(round(1920 * h / 1080)) // 2 * 2, 3)
+    r = run(lambda j: (lambda p: (steps.run("render", p, j, {"height": 720}), project.save(p))[0])(project.load(proj)))
     print("render", r)
+    assert r["height"] == 720 and "_720p" in r["path"]
+    c = Comp(project.load(proj), 720)
     assert Path(r["path"]).exists() and not r["black_segments"] and abs(r["duration"] - c.tl.t_end) < 0.3
     # editing one zoom re-renders only the chunks it touches
     p = project.load(proj)
     p["mt"]["plan"]["watermark"] = p["mt"]["plan"]["watermark"]
-    r2 = run(lambda j: (lambda p: (steps.run("render", p, j), project.save(p))[0])(project.load(proj)))
+    r2 = run(lambda j: (lambda p: (steps.run("render", p, j, {"height": 720}), project.save(p))[0])(project.load(proj)))
     assert r2["rendered"] == 0
