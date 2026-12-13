@@ -124,6 +124,90 @@ def test_enhance_ai_answer_is_validated():
     assert o["like"] < o["sub"] < o["bell"] < o["comment"]
 
 
+
+def test_cut_decision_by_ai_and_ambiguous(monkeypatch):
+    """decide=True: the AI map decides; rule cuts it does not confirm become suggestions; ambiguous spots are heard."""
+    sr = 16000
+    words = [{"w": w, "s": i * 0.6 + 1, "e": i * 0.6 + 1.45} for i, w in enumerate("سلام امروز امروز می‌خوام درباره مدل جدید صحبت کنم".split())]
+    p = {"id": "fake", "mt": {"plan": P.default_plan(), "steps": {}, "sil": [], "words": words, "lang": "fa"}}
+    pl = p["mt"]["plan"]
+    pl.update(start=0.5, end=7.0)
+    pl["cuts"] = [{"id": "r1", "s": 1.55, "e": 2.25, "reason": "stutter", "enabled": True, "by": "rule"},     # «امروز» repeat: AI confirms
+                  {"id": "r2", "s": 4.55, "e": 5.05, "reason": "filler", "enabled": True, "by": "rule"}]     # «جدید»: AI does not
+    audio = (np.random.default_rng(0).standard_normal(sr * 8) * 3000).astype(np.int16)
+    monkeypatch.setattr(aicut.work, "a16", lambda p_, job=None: Path("x.wav"))
+    monkeypatch.setattr(aicut.work, "read_wav", lambda path: (audio, sr))
+    monkeypatch.setattr(aicut, "_mp3", lambda x, sr_, kbps=48: b"mp3")
+
+    class Fake:
+        caps = {"audio": True}
+
+        def chat_json(self, system, user, audios=None, images=None, max_tokens=0):
+            if "questioned part" in user:
+                return {"items": [{"n": 1, "cut": False, "why": "کلمه لازم است"}]}
+            return {"remove": [{"from": 1, "to": 1, "text": "امروز", "reason": "stutter"}], "wrong_cuts": [], "apply": []}
+    r = aicut.verbatim_pass(p, Fake(), job(), decide=True)
+    c = {x["id"]: x for x in pl["cuts"]}
+    assert c["r1"]["enabled"] and c["r1"]["by"] == "ai"
+    assert not c["r2"]["enabled"] and c["r2"].get("suggest") and r["rejected"] == 1
+    a = aicut.ambiguous_pass(p, Fake(), job())
+    assert a["checked"] >= 1 and not c["r2"]["enabled"]
+
+
+def test_frame_review_and_zoom_refine_with_fake_vision(monkeypatch):
+    from vidyar_engine.mt import visual
+    pl = P.default_plan()
+    pl.update(start=0.0, end=60.0, intro_end=5.0, out_src=55.0, title1="کوعن چهار")
+    pl["zooms"] = [{"id": "z1", "s": 10, "e": 14, "cx": 100, "cy": 100, "z": 1.7}]
+    pl["cards"] = [{"id": "k1", "s": 20, "e": 25, "y": 120, "title": "قیمت", "value": "$19", "sub": "", "color": "YEL"}]
+    p = {"id": "f", "mt": {"plan": pl, "steps": {}, "sil": [], "words": [{"w": "دکمه", "s": 11, "e": 11.4}]}}
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    monkeypatch.setattr(visual, "screen_frame", lambda p_, t: frame)
+
+    class FakeComp:
+        def __init__(self, p_):
+            self.tl = P.TL([{"kind": "src", "source_from": 0.0, "duration": 60.0, "timeline_at": 0.0}])
+
+        def render_single(self, i):
+            return frame
+    import vidyar_engine.mt.compose as comp_mod
+    monkeypatch.setattr(comp_mod, "Comp", FakeComp)
+
+    class Fake:
+        caps = {"vision": True}
+
+        def chat_json(self, system, user, audios=None, images=None, max_tokens=0):
+            assert images
+            if "coordinate grid" in user:
+                return {"items": [{"n": 1, "zoom": True, "box": [1200, 300, 1400, 360], "what": "دکمه ثبت نام"}]}
+            out = []
+            for i, line in enumerate([x for x in user.split("\n") if x.startswith("image ")]):
+                if "intro title" in line:
+                    out.append({"n": i + 1, "ok": False, "problem": "wrong_text", "fix": {"text": "Qwen4"}})
+                elif "card" in line:
+                    out.append({"n": i + 1, "ok": False, "problem": "overlap"})
+                else:
+                    out.append({"n": i + 1, "ok": True})
+            return {"items": out}
+    rz = visual.refine_zooms(p, Fake())
+    z = pl["zooms"][0]
+    assert rz["placed"] == 1 and z["cx"] == 1300 and z["cy"] == 330 and 1.5 <= z["z"] <= 2.0
+    rv = visual.review_frames(p, Fake())
+    assert pl["title1"] == "Qwen4" and pl["cards"][0]["y"] == 330 and rv["fixed"] >= 2
+
+
+def test_media_from_description_and_no_name_on_video():
+    from vidyar_engine.mt import enhance
+    pl = P.default_plan()
+    assert pl["watermark"] == ""
+    pl.update(start=0.0, end=40.0, out_src=38.0)
+    words = [{"w": w, "s": i * 0.5, "e": i * 0.5 + 0.4} for i, w in enumerate(
+        "خب حالا یه شبی اصازی سیاح چالم هم ساخت که خیلی قشنگه و بعد بریم سراغ قیمت".split())]
+    sents = [{"i": 0, "s": 0.0, "e": words[-1]["e"], "text": " ".join(w["w"] for w in words), "words": words}]
+    p = {"id": "m", "notes": "", "mt": {"plan": pl, "pool": [{"id": "a1", "path": "/x/bh.mp4", "kind": "video", "dur": 6.0, "note": "شبیه سازی سیاه چاله"}]}}
+    enhance.rule_media(p, pl, sents)
+    assert len(pl["media"]) == 1 and abs(pl["media"][0]["s"] - 1.4) < 0.6 and pl["media"][0]["e"] - pl["media"][0]["s"] <= 6.1
+
 # ------------------------------------------------------------------ end to end
 
 def run(fn):
