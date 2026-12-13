@@ -244,6 +244,10 @@ def create_project(body: dict = Body(...)):
         raise UserError("FFmpeg نصب نیست. اول از صفحه راه‌اندازی آن را نصب کنید.")
     p = pipeline.create_project(body.get("name", ""), body.get("files", []), body.get("assets", []),
                                 body.get("notes", ""), body.get("recipe"))
+    if body.get("media"):
+        from .mt import media
+        media.add_to_pool(p, body["media"])
+        project.save(p)
     return p
 
 
@@ -580,7 +584,8 @@ def _mt_view(p: dict) -> dict:
     return {"plan": mt["plan"], "steps": steps.status(p), "segments": segs, "total": round(tl.t_end, 3), "sil": mt["sil"],
             "words": words, "duration": m["probe"]["duration"], "screen": {"path": m["path"], "id": m["id"]},
             "face": {"path": f["path"], "id": f["id"]} if f else None,
-            "sync_windows": (mt["steps"].get("sync") or {}).get("windows", []), "verbatim": mt.get("verbatim", {})}
+            "sync_windows": (mt["steps"].get("sync") or {}).get("windows", []), "verbatim": mt.get("verbatim", {}),
+            "pool": mt.get("pool", [])}
 
 
 @app.get("/projects/{pid}/mt")
@@ -620,6 +625,25 @@ def mt_step(pid: str, step: str, body: dict = Body(default={})):
         project.save(p, snapshot=step in ("cut", "aicut", "enhance"))
         return r
     return _pjob(pid, f"mt_{step}", titles.get(step, step), fn, heavy=step != "enhance")
+
+
+@app.post("/projects/{pid}/mt/pool")
+def mt_pool(pid: str, body: dict = Body(...)):
+    """Images/videos to show over the edit, each with a description: add / update / remove."""
+    from .mt import media
+
+    def f(p):
+        if body.get("add"):
+            media.add_to_pool(p, body["add"])
+        for u in body.get("update") or []:
+            for it in media.P.ensure(p)["pool"]:
+                if it["id"] == u.get("id"):
+                    it.update({k: v for k, v in u.items() if k in ("note", "label")})
+        if body.get("remove"):
+            mt = media.P.ensure(p)
+            mt["pool"] = [x for x in mt["pool"] if x["id"] not in body["remove"]]
+            mt["plan"]["media"] = [x for x in mt["plan"]["media"] if x["id"] not in body["remove"]]
+    return _mt_view(project.update(pid, f))
 
 
 @app.get("/projects/{pid}/mt/frame")
