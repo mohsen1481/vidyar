@@ -24,6 +24,7 @@ export default function NewProject() {
   const [busy, setBusy] = useState(false);
   const [auto, setAuto] = useState(true);
   const [notes, setNotes] = useState("");
+  const [media, setMedia] = useState<{ path: string; note: string }[]>([]);
   const [ai, setAi] = useState<any>(null);
   useEffect(() => { get("/ai/status").then(setAi).catch(() => {}); }, []);
 
@@ -31,6 +32,8 @@ export default function NewProject() {
   function place(paths: string[]) {
     setF((cur) => {
       const n = { ...cur };
+      const imgs = paths.filter((x) => /\.(png|jpe?g|webp|gif|bmp)$/i.test(x));
+      if (imgs.length) setMedia((m) => [...m, ...imgs.filter((x) => !m.some((y) => y.path === x)).map((path) => ({ path, note: "" }))]);
       for (const p of paths) {
         if (AUDIO_RX.test(p)) { if (!n.music) n.music = p; continue; }
         if (!VIDEO_RX.test(p)) continue;
@@ -51,7 +54,7 @@ export default function NewProject() {
     setBusy(true);
     try {
       const assets = [f.music, f.mg].filter(Boolean);
-      const p = await post<Project>("/projects", { name, files: [{ path: f.screen, role: "screen" }, { path: f.face, role: "face" }], assets, notes, recipe: "mohtips" });
+      const p = await post<Project>("/projects", { name, files: [{ path: f.screen, role: "screen" }, { path: f.face, role: "face" }], assets, notes, recipe: "mohtips", media });
       if (auto && (await ensureWhisper()) !== "cancel") {
         await post(`/projects/${p.id}/mt/step/sync`, {});
         await post(`/projects/${p.id}/mt/step/cut`, {});
@@ -84,6 +87,24 @@ export default function NewProject() {
         {f.screen && f.face && (
           <button className="btn small ghost" onClick={() => setF({ ...f, screen: f.face, face: f.screen })}>⇄ {t("جابه‌جا کردن اسکرین و دوربین")}</button>
         )}
+        <div className="media-in">
+          <div className="row">
+            <b>{t("عکس‌ها و ویدیوهایی که باید روی تصویر نمایش داده شوند (اختیاری)")}</b>
+            <div className="grow" />
+            <Btn className="small" kind="ghost" onClick={async () => {
+              const ps = await pickFiles([{ name: "Image/Video", extensions: [...FILTERS.image[0].extensions, ...FILTERS.video[0].extensions] }], true);
+              setMedia((m) => [...m, ...ps.filter((x) => !m.some((y) => y.path === x)).map((path) => ({ path, note: "" }))]);
+            }}>＋ {t("افزودن")}</Btn>
+          </div>
+          <small className="muted">{t("برای هر فایل بنویسید چه چیزی را نشان می‌دهد؛ هوش مصنوعی آن را همان لحظه‌ای که درباره‌اش صحبت می‌کنید روی ویدیو می‌گذارد.")}</small>
+          {media.map((m, i) => (
+            <div key={m.path} className="file-row">
+              <span className="file-n">{/\.(png|jpe?g|webp|gif|bmp)$/i.test(m.path) ? "🖼" : "🎞"} {name0(m.path)}</span>
+              <input dir="auto" className="grow" value={m.note} placeholder={t("مثلاً: نتیجه‌ی ساخت بازی ماشین‌سواری")} onChange={(e) => setMedia(media.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))} />
+              <button className="x" onClick={() => setMedia(media.filter((_, j) => j !== i))}>✕</button>
+            </div>
+          ))}
+        </div>
         <label className="field">
           <span className="field-l">{t("توضیحات مخصوص این ویدیو (اختیاری)")}</span>
           <textarea rows={3} dir="auto" value={notes} onChange={(e) => setNotes(e.target.value)}
