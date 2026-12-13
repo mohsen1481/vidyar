@@ -194,6 +194,21 @@ class Comp:
         self.MG_LAST = self.mg_still(float(pl["mg_dur"]) - 0.05) if (self.MGF and self.tl.mg_ranges) else None
         self.MG_ENDS = {e for _, e in self.tl.mg_ranges}
         self.VB = [round(T(vert["s"]) * FPS)] if vert else []
+        from ..ffmpeg_utils import probe
+        self.MEDIA = []
+        for m in pl.get("media") or []:
+            if not os.path.exists(m.get("path", "")):
+                continue
+            dims = None
+            if m.get("kind") == "video":
+                try:
+                    pr = probe(m["path"])
+                    w0, h0 = int(pr.get("width") or 1280), int(pr.get("height") or 720)
+                    k = 1280 / max(w0, h0)
+                    dims = (max(2, int(w0 * k)) // 2 * 2, max(2, int(h0 * k)) // 2 * 2)
+                except Exception:
+                    continue
+            self.MEDIA.append((T(m["s"]), T(m["e"]), m, pill_rgba(m["label"], RED) if m.get("label") else None, dims))
         self._bounds()
         self._frozen: dict = {}
 
@@ -368,6 +383,47 @@ class Comp:
             out = (out * clamp01((T_END - t) / .8)).astype(np.uint8)
         return out
 
+    def media_at(self, t):
+        return next((x for x in self.MEDIA if x[0] <= t < x[1]), None)
+
+    def media_src(self, entry, i, t, mcache):
+        a, b, m, lab, dims = entry
+        lt = max(0.0, t - a) + float(m.get("src") or 0)
+        if m.get("kind") == "video":
+            c = mcache.get(m["id"])
+            if c is None or c[1] != i:
+                if c is not None:
+                    c[0].close()
+                n = max(1, int(round((b - t) * FPS)) + 1)
+                c = [Dec(m["path"], lt, n, f"fps=30,scale={dims[0]}:{dims[1]}", dims[0], dims[1]), i]
+                mcache[m["id"]] = c
+            img = c[0].read()
+            c[1] = i + 1
+            return img, 1.0
+        from .media import image
+        img = image(m["path"])
+        return img, 1.0 + 0.06 * clamp01((t - a) / max(1.0, b - a))   # slow push-in on stills
+
+    def compose_media(self, base, i, t, face, tf, mcache):
+        e = self.media_at(t)
+        if e is None:
+            return base
+        a, b, m, lab, dims = e
+        src, zoom = self.media_src(e, i, t, mcache)
+        if src is None:
+            return base
+        from .media import fit
+        if m.get("mode") == "full":
+            out = fit(src, 1920, 1080, zoom)
+        else:
+            out = self.BG_MAIN.copy()
+            self.BWIN.place(out, fit(src, WW, WH, zoom), WX, WY)
+            self.FACEF.place(out, self.face_small(face, tf), FX, FY)
+        if lab is not None:
+            blit(out, lab, WX + WW - lab.shape[1], 30 + 14 * (1 - ease_out((t - a) / .4)), env(t, a, b, .35, .25))
+        k = env(t, a, b, .3, .3)
+        return out if k >= 0.999 else cv2.addWeighted(base, 1 - k, out, k, 0)
+
     def compose_mode(self, md, i, t, scr, face, tf, bimg=None, bk=None, force_vert=None):
         if md == "intro":
             return self.compose_intro(i, t, face, tf, bimg, bk)
@@ -449,7 +505,7 @@ class Comp:
                 ss = sf + (a - fa) / FPS
                 ds = Dec(self.SCR, ss, b - a, "fps=30,scale=1920:1080", 1920, 1080)
                 df = Dec(self.FAC, ss + self.dsync(ss), b - a, f"fps=30,{work.FACE_VF}", 1920, 1080)
-                bdec = {}
+                bdec, mcache = {}, {}
                 for i in range(a, b):
                     if job is not None and i % 30 == 0:
                         job.check()
@@ -480,8 +536,10 @@ class Comp:
                     if self.MG_LAST is not None and fa in self.MG_ENDS and i - fa < XF:
                         k3 = ease_io((i - fa + 1) / (XF + 1))
                         img = cv2.addWeighted(self.MG_LAST, 1 - k3, img, k3, 0)
+                    if self.MEDIA and md != "outro":
+                        img = self.compose_media(img, i, t, face, tf, mcache)
                     emit(i, img)
-                for d in [ds, df] + list(bdec.values()):
+                for d in [ds, df] + list(bdec.values()) + [c[0] for c in mcache.values()]:
                     d.close()
         finally:
             if enc:
@@ -499,6 +557,6 @@ class Comp:
         ints = [x for x in self.tl.ints if x[0] < (ci + 1) * CH + XF and x[0] + x[1] > ci * CH - XF]
         g = {k: pl.get(k) for k in ("title1", "title2", "watermark", "intro_end", "out_src", "outro", "sample_pill", "vert",
                                      "dsync", "screen_rows", "mg_file", "mg_dur")}
-        data = [g, ints, vis(pl["zooms"]), vis(pl["chapters"]), vis(pl["cards"]), vis(pl["tcards"]), vis(pl["talk"]), vis(pl["broll"]),
-                self.tl.nf, config.load_settings()["brand"].get("like_icon"), config.load_settings()["brand"].get("bell_icon"), "v1"]
+        data = [g, ints, vis(pl["zooms"]), vis(pl["chapters"]), vis(pl["cards"]), vis(pl["tcards"]), vis(pl["talk"]), vis(pl["broll"]), vis(pl.get("media") or []),
+                self.tl.nf, config.load_settings()["brand"].get("like_icon"), config.load_settings()["brand"].get("bell_icon"), "v2"]
         return hashlib.sha1(json.dumps(data, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()[:16]

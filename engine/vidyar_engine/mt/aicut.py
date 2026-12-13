@@ -34,7 +34,7 @@ from . import work
 
 log = logging.getLogger("vidyar.mt.aicut")
 
-SYS = """You are the dialogue editor of mohtips, a Persian AI-tutorial YouTube channel. The presenter records in one
+SYS = """You are the dialogue editor of a Persian tutorial YouTube channel. The presenter records in one
 take while recording his screen and repeats a sentence when he makes a mistake. Decide - by LISTENING - what must be
 removed so the final video sounds like one clean, natural delivery:
 false starts, repeated or abandoned sentences (keep only the LAST complete version), self-corrections (the wrong word
@@ -133,7 +133,8 @@ def _chunks(words: list[dict], start: float, end: float, size: float = 280.0) ->
     return out
 
 
-def verbatim_pass(p: dict, client, job) -> dict:
+def verbatim_pass(p: dict, client, job, decide: bool = False) -> dict:
+    """decide=True (cut step): the AI map is the decision; rule cuts it does not confirm become suggestions."""
     mt = P.ensure(p)
     pl, words = mt["plan"], mt.get("words") or []
     x, sr = work.read_wav(work.a16(p))
@@ -176,6 +177,7 @@ def verbatim_pass(p: dict, client, job) -> dict:
             if c and not c.get("toggled"):
                 c["enabled"], c["by"], c["why"] = True, "ai", "هوش مصنوعی تأیید کرد"
                 applied += 1
+        confirmed: set[str] = set()
         budget = 0.4 * (b - a)
         for r in res.get("remove") or []:
             if not isinstance(r, dict):
@@ -203,13 +205,73 @@ def verbatim_pass(p: dict, client, job) -> dict:
                     continue   # a seconds-only removal may not swallow a recognised word
             if e - s <= 0.05 or e - s > budget:
                 continue
-            if any(c["s"] - 0.1 <= s and e <= c["e"] + 0.1 and c.get("enabled", True) for c in pl["cuts"]):
-                continue   # already removed
+            same = [c for c in cuts if c["s"] - 0.25 <= s and e <= c["e"] + 0.25]
+            if same:   # an automatic cut already covers it: the AI confirms it
+                for c in same:
+                    confirmed.add(c["id"])
+                    if not c.get("toggled"):
+                        c["enabled"], c["by"], c["why"] = True, "ai", "هوش مصنوعی تأیید کرد"
+                continue
             pl["cuts"].append({"id": P.uid(), "s": round(s - 0.03, 3), "e": round(e + 0.03, 3), "reason": reason, "text": text,
                                "enabled": True, "by": "ai", "why": "هوش مصنوعی شنید", "retime": True})
             budget -= e - s
             added += 1
+        if decide:   # rule cuts the AI did not confirm stay only as suggestions (one click to apply)
+            ok_ids = confirmed | {str(x) for x in (res.get("apply") or [])}
+            for c in cuts:
+                if c["id"] not in ok_ids and c.get("by") == "rule" and not c.get("toggled") and c.get("enabled", True):
+                    c["enabled"], c["suggest"], c["why"] = False, True, "هوش مصنوعی این را لازم ندانست (پیشنهاد)"
+                    rejected += 1
     return {"added": added, "rejected": rejected, "applied": applied, "chunks": len(chunks)}
+
+
+# ------------------------------------------------------------------ 1b) ambiguous spots: short excerpts, every word
+
+def ambiguous_pass(p: dict, client, job) -> dict:
+    """Suggestions (cuts that are off) and short AI cuts: each heard alone in a short excerpt ("list every word with
+    start-end, mark false starts") and decided cut / keep."""
+    mt = P.ensure(p)
+    pl = mt["plan"]
+    items = [c for c in pl["cuts"] if not c.get("toggled") and c.get("by") != "user" and c.get("reason") not in ("insert", "wait")
+             and (not c.get("enabled", True) or (c.get("by") == "ai" and c["e"] - c["s"] < 1.2))][:60]
+    if not items:
+        return {"checked": 0, "changed": 0}
+    x, sr = work.read_wav(work.a16(p))
+    gap = np.zeros(int(1.0 * sr), np.float32)
+    changed = 0
+    for k in range(0, len(items), 8):
+        job.update(k / len(items), "بررسی جاهای مبهم با گوش دادن")
+        batch = items[k:k + 8]
+        parts, info = [], []
+        t = 0.0
+        for c in batch:
+            a, b = max(0.0, c["s"] - 2.0), c["e"] + 2.0
+            seg = x[int(a * sr):int(b * sr)].astype(np.float32)
+            info.append(f"{len(info) + 1}: starts at {t:.1f}s; questioned part {t + c['s'] - a:.2f}-{t + c['e'] - a:.2f}s")
+            parts += [seg, gap]
+            t += len(seg) / sr + 1.0
+        user = ("Excerpts of a Persian tutorial, separated by 1 s of silence:\n" + "\n".join(info) +
+                "\nFor each excerpt list every word with start-end, mark false starts, repeats and hesitations, then decide whether "
+                "the questioned part must be cut (it is a false start / repeat / filler / noise) or kept (needed speech).\n"
+                "JSON: {\"items\":[{\"n\":1,\"words\":\"...\",\"cut\":true,\"why\":\"short\"}]}")
+        try:
+            res = client.chat_json(SYS, user, audios=[(_mp3(np.concatenate(parts), sr), "mp3")], max_tokens=3000)
+        except UserError as e:
+            log.warning("ambiguous pass failed: %s", e)
+            continue
+        for it in (res.get("items") or []) if isinstance(res, dict) else []:
+            try:
+                n = int(it.get("n", 0)) - 1
+            except Exception:
+                continue
+            if 0 <= n < len(batch) and "cut" in it:
+                c = batch[n]
+                want = bool(it["cut"])
+                if want != c.get("enabled", True):
+                    c["enabled"], changed = want, changed + 1
+                c["by"], c["why"] = "ai", ("هوش مصنوعی: " + str(it.get("why", ""))[:80]) if it.get("why") else c.get("why", "")
+                c.pop("suggest", None) if want else c.update(suggest=True)
+    return {"checked": len(items), "changed": changed}
 
 
 # ------------------------------------------------------------------ 2) re-time + trough snapping
@@ -372,7 +434,10 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     del x
     rep: dict = {"engine": f"{conf.get('provider')}:{conf.get('model')}" if hears else "local"}
     if hears:
-        rep["map"] = verbatim_pass(p, client, job.sub(0, 0.5))
+        if not mt.get("ai_map"):   # the cut step did not listen yet (no AI then): build the map now
+            rep["map"] = verbatim_pass(p, client, job.sub(0, 0.4), decide=True)
+            mt["ai_map"] = True
+        rep["ambiguous"] = ambiguous_pass(p, client, job.sub(0.4, 0.5))
         rep["retimed"] = refine_new(p, env, job.sub(0.5, 0.6))
     words = mt["words"]
     rounds, fixed, checked, flagged = 0, 0, 0, 0

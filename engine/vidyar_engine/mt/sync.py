@@ -206,8 +206,16 @@ def run_step(p: dict, job) -> dict:
     r = compute(p, job.sub(0, 0.6))
     pl["dsync"] = r["dsync"]
     (work.wd(p) / "face_track.json").unlink(missing_ok=True)
-    tr = facetrack(p, job.sub(0.6, 1.0))
+    tr = facetrack(p, job.sub(0.6, 0.8))
     r["faces"] = len(tr)
+    try:   # lip sync check on the face cam: a consistent offset is corrected in the sync
+        from .visual import fix_lipsync
+        ls = fix_lipsync(p, job.sub(0.8, 1.0))
+        r["lipsync"] = {k: ls.get(k) for k in ("ok", "lag", "spread", "fixed", "reason")}
+        if ls.get("fixed"):
+            r["dsync"] = pl["dsync"]
+    except Exception as e:  # noqa: BLE001
+        r["lipsync"] = {"ok": False, "reason": str(e)[:80]}
     mt["steps"]["sync"] = {"done": True, "report": {k: v for k, v in r.items() if k != "windows"},
                            "windows": [[s, d, c] for s, d, c in r.get("windows", [])]}
     return mt["steps"]["sync"]

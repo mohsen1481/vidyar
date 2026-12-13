@@ -236,6 +236,14 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     if not pl.get("out_src"):
         from . import enhance
         enhance.run_step(p, job.sub(0, 0.05), {"use_ai": False})
+    review = None
+    from . import visual
+    if visual.can_see() and opts.get("review", True) and opts.get("chunks") is None:
+        try:   # like the manual edit: control frames are looked at and fixed before the full render
+            from .. import llm as llm_mod
+            review = visual.review_frames(p, llm_mod.LLM(), job.sub(0, 0.08))
+        except Exception as e:  # noqa: BLE001
+            review = {"error": str(e)[:160]}
     comp = Comp(p)
     tl = comp.tl
     job.update(0.02, "ساخت صدای کات‌شده")
@@ -261,7 +269,7 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
         q.update(json.loads((wd / f"{mixf.stem}.json").read_text("utf-8")))
     except Exception:
         pass
-    rep = {"path": str(final), "chunks": ch["chunks"], "rendered": ch["rendered"], **q}
+    rep = {"path": str(final), "chunks": ch["chunks"], "rendered": ch["rendered"], **q, "frame_review": review}
     mt["steps"]["render"] = {"report": rep}
     p.setdefault("renders", []).append({"path": str(final), "at": __import__("time").time(), "kind": "mt"})
     return rep

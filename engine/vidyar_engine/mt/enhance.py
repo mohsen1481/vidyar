@@ -32,7 +32,7 @@ COMMENT_W = re.compile(r"(نظر|کامنت|comment)", re.I)
 WATCH_W = re.compile(r"(تماشا|ببینیم|بریم ببینیم|نگاه کنیم|نتیجه رو ببین|ویدیو رو ببین)")
 NUM_CARD = re.compile(r"([0-9۰-۹][0-9۰-۹,٬.٫]*\s*(?:دلار|تومان|تومن|اعتبار|کردیت|ثانیه|دقیقه|ساعت|برابر|درصد|٪|%|میلیون|هزار|توکن|\$))")
 
-SYS = """You are the editor of mohtips, a Persian YouTube channel with AI tutorials (screen recording + a small face
+SYS = """You are the editor of a Persian YouTube channel with software/AI tutorials (screen recording + a small face
 frame). You plan the visual edit exactly in the channel's house style and return JSON that an app executes:
 - intro: the presenter full-screen with a big Lalezar title (title1, yellow) and subtitle (title2, white); while he
   previews results, b-roll windows show parts of the recording (the most impressive results shown later) with a short
@@ -309,6 +309,7 @@ def ai_plan(p: dict, pl: dict, sents: list[dict], act: dict, client, job) -> dic
     user = (f"Video: {pl['start']:.1f}-{pl['end']:.1f} s of the recording (times below are recording seconds, cuts already "
             f"removed). Notes from the presenter: {p.get('notes') or '-'}\n"
             f"Uploaded motion-graphics video to insert full-screen: {'yes, ' + str(round(pl['mg_dur'], 1)) + ' s' if pl.get('mg_file') else 'none'}\n"
+            f"User images/videos to show over the edit, with what they show: {json.dumps([{'id': m['id'], 'kind': m.get('kind'), 'note': m.get('note', ''), 'dur': round(float(m.get('dur') or 0), 1)} for m in P.ensure(p).get('pool') or []], ensure_ascii=False)}\n"
             f"Screen activity zones (lasting UI changes, x/y on 1920x1080): {json.dumps(zones)}\n"
             f"Playback on screen (results/videos playing): {json.dumps(pbs)}\n\n"
             "Return JSON:\n{\"intro_end\":sec, \"title1\":\"\", \"title2\":\"\", "
@@ -319,7 +320,7 @@ def ai_plan(p: dict, pl: dict, sents: list[dict], act: dict, client, job) -> dic
             "\"tcards\":[{\"s\":sec,\"e\":sec,\"side\":\"L|R\",\"title\":\"\",\"value\":\"\",\"sub\":\"\",\"color\":\"YEL|RED|GRN\"}] (only "
             "inside talk ranges), \"vert\":{\"s\":sec,\"e\":sec,\"crop\":[x,y,w,h]} or null, \"inserts\":[sec] (where he says let's "
             "watch the video, only if an uploaded video exists), \"sample_pill\":{\"text\":\"\",\"s\":sec} or null, \"out_src\":sec, "
-            "\"outro\":{\"like\":sec,\"sub\":sec,\"bell\":sec,\"comment\":sec}}\nUse Persian digits in Persian cards.\n\nTranscript:\n" + lines)
+            "\"outro\":{\"like\":sec,\"sub\":sec,\"bell\":sec,\"comment\":sec}, \"media\":[{\"id\":\"\",\"s\":sec,\"e\":sec,\"mode\":\"window|full\",\"label\":\"short red label\"}] (each user image/video exactly where he talks about it), \"names\":[product/site names exactly as written on screen]}\nUse Persian digits in Persian cards.\n\nTranscript:\n" + lines)
     images = []
     if client.caps.get("vision"):
         job.update(0.3, "هوش مصنوعی صفحه را نگاه می‌کند")
@@ -417,10 +418,53 @@ def apply_ai(pl: dict, raw: dict, sents: list[dict]) -> None:
         pl["sample_pill"] = {"text": str(sp["text"])[:30], "s": round(float(sp["s"]), 3)}
     if _t(raw, "out_src"):
         pl["out_src"] = round(min(hi, max(pl["intro_end"], _t(raw, "out_src"))), 3)
+    if isinstance(raw.get("media"), list) and raw["media"]:
+        pool = {m["id"]: m for m in raw.get("_pool") or []}
+        keep = [m for m in pl.get("media") or [] if m.get("by") == "user"]
+        ids = {m["id"] for m in keep}
+        for m in raw["media"]:
+            src = pool.get(str(m.get("id")))
+            r = rng(m, 1.0)
+            if src and r and src["id"] not in ids:
+                keep.append({"id": src["id"], "s": r[0], "e": r[1], "path": src["path"], "kind": src.get("kind", "image"), "note": src.get("note", ""),
+                             "label": str(m.get("label") or "")[:40], "mode": "full" if m.get("mode") == "full" else "window", "src": 0.0})
+                ids.add(src["id"])
+        pl["media"] = sorted(keep, key=lambda x: x["s"])
     o = raw.get("outro") if isinstance(raw.get("outro"), dict) else {}
     for k in ("like", "sub", "bell", "comment"):
         if _t(o, k) and pl["out_src"] - 0.5 <= _t(o, k) <= hi + 1:
             pl["outro"][k] = round(_t(o, k), 3)
+
+
+def rule_media(p: dict, pl: dict, sents: list[dict]) -> None:
+    """User images/videos from the pool: shown where the presenter talks about what their description says."""
+    from ..director import callout_candidates, find_phrase_words
+    mt = P.ensure(p)
+    mine = {m["id"]: m for m in pl.get("media") or [] if m.get("by") == "user"}
+    words = [w for s in sents for w in s["words"]]
+    out, used = list(mine.values()), []
+    for it in mt.get("pool") or []:
+        if it["id"] in mine:
+            continue
+        t, best = None, 0.0
+        toks = [x for x in re.split(r"[\s،,.؛:«»\"]+", it.get("note", "")) if x]
+        grams = [" ".join(toks[i:i + n]) for n in (4, 3) for i in range(max(0, len(toks) - n + 1))]
+        for c in ([it.get("note", "")] if len(toks) <= 6 else []) + grams + callout_candidates(it.get("note", ""), []):
+            if len(compare_key(c).replace(" ", "")) < 4:
+                continue
+            wi, sc = find_phrase_words(words, c)
+            eff = sc + 0.05 * (len(c.split()) - 1)   # a longer matching phrase is more certain (and starts the topic)
+            if wi >= 0 and eff > best and sc >= 0.58 and all(abs(words[wi]["s"] - u) > 3 for u in used):
+                t, best = words[wi]["s"], eff
+        if t is None:
+            continue
+        dur = float(it.get("dur") or 0) if it.get("kind") == "video" else 0.0
+        sen = next((s for s in sents if s["s"] - 0.1 <= t <= s["e"] + 0.1), None)
+        e = t + (min(dur, 12.0) if dur else max(3.5, min(7.0, (sen["e"] - t + 1.0) if sen else 5.0)))
+        used.append(t)
+        out.append({"id": it["id"], "s": round(t - 0.1, 3), "e": round(min(pl["end"], e), 3), "path": it["path"], "kind": it.get("kind", "image"),
+                    "note": it.get("note", ""), "label": it.get("label") or "", "mode": "window", "src": 0.0})
+    pl["media"] = sorted(out, key=lambda m: m["s"])
 
 
 def sanitize(pl: dict) -> None:
@@ -432,6 +476,10 @@ def sanitize(pl: dict) -> None:
     pl["zooms"] = [z for z in pl["zooms"] if not any(z["s"] < b and z["e"] > a for a, b in bad)]
     pl["cards"] = [c for c in pl["cards"] if not any(c["s"] < b and c["e"] > a for a, b in bad)]
     pl["tcards"] = [c for c in pl["tcards"] if any(t["s"] - 0.5 <= c["s"] and c["e"] <= t["e"] + 0.5 for t in pl["talk"])]
+    for m in pl.get("media") or []:   # never over the outro
+        if m.get("by") != "user" and m["e"] > pl["out_src"] > m["s"]:
+            m["e"] = round(pl["out_src"] - 0.1, 3)
+    pl["media"] = [m for m in pl.get("media") or [] if m["e"] - m["s"] >= 0.8]
     for k in P.LISTS:
         pl[k] = sorted(pl.get(k) or [], key=lambda x: x.get("s", x.get("at", 0)))
     o = pl["outro"]
@@ -445,7 +493,6 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     opts = opts or {}
     mt = P.ensure(p)
     pl = mt["plan"]
-    pl["watermark"] = pl.get("watermark") or config.get("brand.name") or "mohtips"
     tl = P.TL(P.build_segments(pl, mt["sil"]))
     sents = sentences(mt, tl)
     if not sents:
@@ -456,6 +503,7 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
         pl["mg_file"], pl["mg_dur"] = mg_asset(p)
     # items the user made or edited himself (by=user) survive a re-run; everything automatic is planned again
     mine = {k: [x for x in pl.get(k) or [] if x.get("by") == "user"] for k in ("talk", "broll", "chapters", "zooms", "cards", "tcards")}
+    mine_media = [x for x in pl.get("media") or [] if x.get("by") == "user"]
     locked = pl.get("locked") or {}
     if not locked.get("titles"):
         pl["title1"] = pl["title2"] = ""
@@ -473,13 +521,20 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     rule_cards(pl, sents)
     pl["chapters"], pl["tcards"] = [], []
     pl["sample_pill"] = {"text": "نمونه ویدیو", "s": round(pl["inserts"][0]["at"] - 3.5, 3)} if pl["inserts"] else {"text": "", "s": 0.0}
+    rule_media(p, pl, sents)
     engine = "rules"
+    engine_notes: dict = {}
     conf = llm_mod.configured()
     if conf.get("ok") and opts.get("use_ai", True):
         try:
             client = llm_mod.LLM()
-            raw = ai_plan(p, pl, sents, act, client, job.sub(0.25, 0.95))
+            raw = ai_plan(p, pl, sents, act, client, job.sub(0.25, 0.85))
+            raw["_pool"] = mt.get("pool") or []
             apply_ai(pl, raw, sents)
+            if client.caps.get("vision") and pl["zooms"]:   # zoom centres read from the real frame with a grid
+                from .visual import refine_zooms
+                vz = refine_zooms(p, client, job.sub(0.85, 0.97))
+                engine_notes["zooms"] = vz
             engine = f"{conf['provider']}:{conf['model']}"
             if pl.get("mg_file") and pl["inserts"] and not raw.get("sample_pill"):
                 pl["sample_pill"] = {"text": "نمونه ویدیو", "s": round(pl["inserts"][0]["at"] - 3.5, 3)}
@@ -489,9 +544,12 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
     for k, items in mine.items():
         ids = {x["id"] for x in pl[k]}
         pl[k] += [x for x in items if x["id"] not in ids]
+    ids = {x["id"] for x in pl["media"]}
+    pl["media"] += [x for x in mine_media if x["id"] not in ids]
     sanitize(pl)
     rep = {"engine": engine, "intro_end": pl["intro_end"], "out_src": pl["out_src"], "title": pl["title1"],
            "broll": len(pl["broll"]), "talk": len(pl["talk"]), "chapters": len(pl["chapters"]), "zooms": len(pl["zooms"]),
-           "cards": len(pl["cards"]) + len(pl["tcards"]), "vert": bool(pl.get("vert")), "inserts": len(pl["inserts"])}
+           "cards": len(pl["cards"]) + len(pl["tcards"]), "vert": bool(pl.get("vert")), "inserts": len(pl["inserts"]),
+           "media": len(pl.get("media") or []), "media_pool": len(mt.get("pool") or []), **engine_notes}
     mt["steps"]["enhance"] = {"report": rep}
     return rep

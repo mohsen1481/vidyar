@@ -214,12 +214,30 @@ def run_step(p: dict, job, opts: dict | None = None) -> dict:
         new.append(c)
     snap_cuts(new, env, words)
     pl["cuts"] = sorted(new + user, key=lambda c: c["s"])
+    # like the manual edit: an AI that listens decides what goes (the rules above are only its hints)
+    mt["ai_map"] = False
+    ai = None
+    from .. import llm as llm_mod
+    conf = llm_mod.configured()
+    if conf.get("ok") and conf.get("caps", {}).get("audio") and (opts or {}).get("use_ai", True):
+        from . import aicut
+        try:
+            client = llm_mod.LLM()
+            ai = aicut.verbatim_pass(p, client, job.sub(0.95, 0.99), decide=True)
+            aicut.refine_new(p, env, job.sub(0.99, 1.0))
+            mt["ai_map"] = True
+            ai["engine"] = f"{conf['provider']}:{conf['model']}"
+        except Exception as e:  # noqa: BLE001
+            log.warning("AI cut map failed, rule cuts kept: %s", e)
+            ai = {"error": str(e)[:200]}
+    pl["cuts"].sort(key=lambda c: c["s"])
     segs = P.build_segments(pl, mt["sil"])
     tl = P.TL(segs)
     rep = {"words": len(words), "asr": tr.get("engine"), "original": round(dur, 1), "final": round(tl.total, 1),
            "pauses_trimmed": sum(1 for a, b in mt["sil"] if b - a > pl["silence_keep"] + 0.12),
            "cuts": {k: sum(1 for c in pl["cuts"] if c["reason"] == k and c.get("enabled", True)) for k in
                     ("retake", "stutter", "filler", "wait")},
-           "suggestions": sum(1 for c in pl["cuts"] if not c.get("enabled", True)), "protect": len(pl["protect"])}
+           "suggestions": sum(1 for c in pl["cuts"] if not c.get("enabled", True)), "protect": len(pl["protect"]),
+           "decided_by": (ai or {}).get("engine") or "rules", "ai": ai}
     mt["steps"]["cut"] = {"report": rep}
     return rep

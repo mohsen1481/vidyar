@@ -15,7 +15,7 @@ CH = 600            # frames per render chunk
 SILENCE_KEEP = 0.32
 MUSIC_UNDER = 23.5
 
-LISTS = ("cuts", "protect", "inserts", "talk", "broll", "chapters", "zooms", "cards", "tcards")
+LISTS = ("cuts", "protect", "inserts", "talk", "broll", "chapters", "zooms", "cards", "tcards", "media")
 
 
 def uid() -> str:
@@ -25,7 +25,7 @@ def uid() -> str:
 def default_plan() -> dict:
     return {
         "asr_prompt": "",
-        "watermark": "mohtips",
+        "watermark": "",                  # optional text top-left (empty = none; no name is ever added automatically)
         "dsync": [],                      # [[valid_until_src, base, ref_src, slope]]  face_time = src + d(src)
         "start": 0.0, "end": 0.0,         # first / last kept source second
         "silence_keep": SILENCE_KEEP,
@@ -44,7 +44,9 @@ def default_plan() -> dict:
         "zooms": [],                      # {id, s, e, cx, cy, z}   cx, cy on 1920x1032 (taskbar cropped)
         "cards": [],                      # {id, s, e, y: 120|330, title, value, sub, color}
         "tcards": [],                     # {id, s, e, side: L|R, title, value, sub, color, w}
+        "media": [],                      # {id, s, e, path, kind: image|video, note, label, mode: window|full, src}
         "outro": {"like": 0.0, "sub": 0.0, "bell": 0.0, "comment": 0.0, "comment_text": "نظرتون رو حتماً زیر ویدیو بنویسید"},
+        "splits": [],                     # razor marks on the timeline (source seconds), UI only
         "music_under": MUSIC_UNDER,
         "screen_rows": 1032,              # rows of the 1920x1080-scaled screen that are shown (taskbar cropped)
     }
@@ -61,6 +63,9 @@ def ensure(p: dict) -> dict:
             it.setdefault("id", uid())
     mt.setdefault("steps", {})
     mt.setdefault("sil", [])
+    mt.setdefault("pool", [])            # user images/videos to show, with a description: placed by the enhance step
+    if pl.get("watermark") == "mohtips":   # older projects: no personal name on the video
+        pl["watermark"] = ""
     return mt
 
 
