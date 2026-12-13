@@ -1,11 +1,13 @@
 // Properties of the selected timeline item, or the whole edit when nothing is selected.
-import { pickFiles, FILTERS } from "../api";
+import { useState } from "react";
+import { pickFiles, FILTERS, post, thumbUrl, mediaUrl } from "../api";
+import { timeStore } from "./timeStore";
 import { Field, Toggle } from "../ui";
 import { Sel, TrackKey } from "./Timeline";
 import { CARD_COLORS, Item, MtView, Plan, REASON, fmt } from "./tl";
 
 interface Props {
-  view: MtView; plan: Plan; sel: Sel | null; time: number;
+  view: MtView; plan: Plan; sel: Sel | null; pid: string; onView: (v: MtView) => void;
   onItem: (track: TrackKey, item: Item, commit: boolean) => void;
   onDelete: (track: TrackKey, id: string) => void;
   onPlan: (patch: Partial<Plan>, commit: boolean) => void;
@@ -15,7 +17,7 @@ interface Props {
 
 const TRACK_NAME: Record<string, string> = {
   cuts: "کات", protect: "پخش نمونه (بدون کات)", zooms: "زوم", chapters: "فصل", cards: "کارت ستون راست", tcards: "کارت کناری (حالت توضیح)",
-  talk: "صورت تمام‌صفحه (توضیح)", broll: "بی‌رول اینترو", inserts: "درج ویدیوی موشن‌گرافیک",
+  talk: "صورت تمام‌صفحه (توضیح)", broll: "بی‌رول اینترو", inserts: "درج ویدیوی موشن‌گرافیک", media: "عکس / ویدیوی نمایشی",
 };
 
 function Num({ label, value, step = 0.05, onChange, min, max }: { label: string; value: number; step?: number; onChange: (v: number) => void; min?: number; max?: number }) {
@@ -28,6 +30,21 @@ function Num({ label, value, step = 0.05, onChange, min, max }: { label: string;
 
 export default function Inspector(p: Props) {
   const { plan, sel } = p;
+  if (sel && sel.track === "clip") {
+    const [kind, a, b] = sel.id.split("|");
+    return (
+      <div className="insp">
+        <div className="insp-h"><b>{kind === "mg" ? "ویدیوی درج‌شده" : "کلیپ"}</b>
+          {kind !== "mg" && <span className="muted small" dir="ltr">{fmt(+a)} → {fmt(+b)} ({(+b - +a).toFixed(2)}s)</span>}
+          <div className="grow" />
+          {kind !== "mg" && <button className="btn small ghost" onClick={() => p.onSeek(+a)}>⏵ پخش</button>}
+          <button className="btn small danger" onClick={() => p.onDelete("clip", sel.id)}>حذف و چسباندن (Delete)</button>
+        </div>
+        {kind !== "mg" && <p className="quote" dir="auto">«{p.view.words.filter((w) => w.s >= +a - 0.02 && w.e <= +b + 0.02).map((w) => w.w).join(" ") || "—"}»</p>}
+        <p className="muted small">با ابزار برش (C) روی کلیپ کلیک کنید تا دو تکه شود؛ تکه‌ی اضافه را انتخاب کنید و Delete بزنید تا حذف و بقیه به هم چسبانده شود. Ctrl+K در جای نشانگر برش می‌زند.</p>
+      </div>
+    );
+  }
   if (sel && sel.track !== "plan" && sel.track !== "outro") {
     const list: Item[] = sel.track === "inserts" ? plan.inserts.map((x) => ({ ...x, s: x.at, e: x.at })) : (plan as any)[sel.track] || [];
     const it = list.find((x) => x.id === sel.id);
@@ -105,7 +122,7 @@ export default function Inspector(p: Props) {
             </Field>
             <div className="insp-grid">
               <Num label="نمایش از ثانیه‌ی" step={0.5} value={it.src} onChange={(v) => set({ src: v })} />
-              <button className="btn small ghost" onClick={() => set({ src: +p.time.toFixed(2) })}>= جای فعلی تایم‌لاین</button>
+              <button className="btn small ghost" onClick={() => set({ src: +timeStore.get().toFixed(2) })}>= جای فعلی تایم‌لاین</button>
             </div>
             <Field label="برش (x, y, عرض, ارتفاع روی ۱۹۲۰×۱۰۸۰)">
               <input dir="ltr" value={(it.crop || []).join(", ")} onChange={(e) => {
@@ -113,6 +130,19 @@ export default function Inspector(p: Props) {
                 if (v.length === 4 && v.every((x) => Number.isFinite(x))) set({ crop: v });
               }} />
             </Field>
+          </>
+        )}
+        {sel.track === "media" && (
+          <>
+            <div className="media-prev">{it.kind === "image" ? <img src={mediaUrl(it.path)} /> : <img src={thumbUrl(it.path, 1, 320)} />}</div>
+            <Field label="برچسب قرمز (اختیاری)"><input dir="auto" value={it.label || ""} onChange={(e) => set({ label: e.target.value }, false)} onBlur={() => set({})} /></Field>
+            <Field label="نمایش">
+              <select value={it.mode || "window"} onChange={(e) => set({ mode: e.target.value })}>
+                <option value="window">داخل پنجره‌ی اسکرین (با قاب صورت)</option><option value="full">تمام‌صفحه</option>
+              </select>
+            </Field>
+            {it.kind === "video" && <Num label="شروع از ثانیه‌ی ویدیو" step={0.5} value={it.src || 0} onChange={(v) => set({ src: Math.max(0, v) })} />}
+            {it.note && <p className="muted small">توضیح: {it.note}</p>}
           </>
         )}
         {sel.track === "inserts" && <p className="muted small">ویدیوی موشن‌گرافیک از این لحظه تمام‌صفحه با صدای خودش پخش می‌شود؛ موزیک زیر آن ساکت می‌شود.</p>}
@@ -151,7 +181,37 @@ export default function Inspector(p: Props) {
           {plan.mg_file && <button className="btn small ghost" onClick={() => p.onPlan({ mg_file: "", mg_dur: 0, inserts: [] }, true)}>حذف</button>}
         </div>
       </Field>
+      <Pool {...p} />
       <Field label="کلمات کمکی برای تشخیص گفتار (نام ابزارها)"><input dir="auto" value={plan.asr_prompt} placeholder="آموزش هوش مصنوعی، Anijam، Sensei، …" onChange={(e) => p.onPlan({ asr_prompt: e.target.value }, false)} onBlur={() => p.onPlan({}, true)} /></Field>
+    </div>
+  );
+}
+
+
+/** Images / videos the user wants shown, each with a description: the enhance step places them where he talks about it. */
+function Pool(p: Props) {
+  const [busy, setBusy] = useState(false);
+  const call = async (body: any) => { setBusy(true); try { p.onView(await post<MtView>(`/projects/${p.pid}/mt/pool`, body)); } finally { setBusy(false); } };
+  const placed = new Set((p.plan.media || []).map((m) => m.id));
+  return (
+    <div className="pool">
+      <div className="row"><b>عکس‌ها و ویدیوهای نمایشی</b><div className="grow" />
+        <button className="btn small" disabled={busy} onClick={async () => {
+          const f = await pickFiles([{ name: "Image/Video", extensions: [...FILTERS.image[0].extensions, ...FILTERS.video[0].extensions] }], true);
+          if (f.length) call({ add: f.map((path) => ({ path })) });
+        }}>＋ افزودن</button>
+      </div>
+      <p className="muted small">برای هر کدام بنویسید چه چیزی را نشان می‌دهد؛ در مرحله‌ی «جذاب‌سازی» هوش مصنوعی آن را همان جایی می‌گذارد که درباره‌اش صحبت می‌کنید.</p>
+      {p.view.pool.map((m) => (
+        <div key={m.id} className="pool-row">
+          <img src={m.kind === "image" ? mediaUrl(m.path) : thumbUrl(m.path, 1, 160)} />
+          <div className="grow">
+            <textarea rows={2} dir="auto" defaultValue={m.note} placeholder="مثلاً: نتیجه‌ی ساخت بازی ماشین‌سواری" onBlur={(e) => e.target.value !== m.note && call({ update: [{ id: m.id, note: e.target.value }] })} />
+            <small className={placed.has(m.id) ? "ok" : "muted"}>{placed.has(m.id) ? "روی تایم‌لاین قرار گرفته" : "هنوز قرار نگرفته"}</small>
+          </div>
+          <button className="x" onClick={() => call({ remove: [m.id] })}>✕</button>
+        </div>
+      ))}
     </div>
   );
 }

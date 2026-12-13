@@ -1,13 +1,14 @@
-// Preview: fast (the source videos played live with cuts skipped, the face synced, layout/zoom approximated),
-// exact (the compositor's real frame) and the rendered output.
+// Preview (Program monitor): plays the cut video (removed parts skipped) or the whole recording; "clean" shows only
+// the cut picture without any graphics; "exact frame" is the real rendered frame; "output" plays the built file.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { engineUrl, mediaUrl } from "../api";
-import { CARD_COLORS, MtView, Plan, dsync, fmt, modeAt, nextKept, s2t, t2s } from "./tl";
+import { timeStore, useTime } from "./timeStore";
+import { CARD_COLORS, MtView, Plan, dsync, modeAt, nextKept, s2t, t2s, tc } from "./tl";
 
-export interface PreviewHandle { seek: (s: number) => void; toggle: () => void }
+export interface PreviewHandle { seek: (s: number) => void; toggle: () => void; playing: () => boolean }
 interface Props {
-  pid: string; view: MtView; plan: Plan; time: number; onTime: (s: number) => void; version: number;
-  output: string | null; pickPoint: ((x: number, y: number) => void) | null;
+  pid: string; view: MtView; plan: Plan; version: number; output: string | null; seq: boolean; clean: boolean;
+  pickPoint: ((x: number, y: number) => void) | null;
 }
 
 export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
@@ -17,63 +18,76 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
   const out = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [frameT, setFrameT] = useState(0);
-  const raf = useRef(0);
+  const time = useTime(15);
   const { plan, view } = p;
   useEffect(() => localStorage.setItem("vidyar.pv", mode), [mode]);
 
+  const syncFace = (s: number, force = false) => {
+    const f = face.current;
+    if (!f) return;
+    const target = Math.max(0, s + dsync(plan, s));
+    if (force || Math.abs(f.currentTime - target) > 0.12) f.currentTime = target;
+  };
   const seek = (s: number) => {
-    if (mode === "out" && out.current) { out.current.currentTime = s2t(view.segments, s); return; }
+    s = Math.max(0, Math.min(view.duration, s));
+    if (p.seq) { const n = nextKept(view.segments, s); if (n !== null && n >= 0 && n > s) s = n; }
+    if (mode === "out" && out.current) out.current.currentTime = s2t(view.segments, s);
     if (scr.current) scr.current.currentTime = s;
-    if (face.current) face.current.currentTime = Math.max(0, s + dsync(plan, s));
-    p.onTime(s);
+    syncFace(s, true);
+    timeStore.set(s);
   };
   const toggle = () => {
     const v = mode === "out" ? out.current : scr.current;
     if (!v) return;
-    if (v.paused) { if (mode === "exact") setMode("fast"); v.play(); face.current?.play().catch(() => {}); }
-    else { v.pause(); face.current?.pause(); }
+    if (v.paused) {
+      if (mode === "exact") setMode("fast");
+      if (p.seq && mode !== "out") { const n = nextKept(view.segments, v.currentTime); if (n === -1) seek(plan.start); }
+      v.play().catch(() => {});
+      if (mode !== "out") face.current?.play().catch(() => {});
+    } else { v.pause(); face.current?.pause(); }
   };
-  useImperativeHandle(ref, () => ({ seek, toggle }));
+  useImperativeHandle(ref, () => ({ seek, toggle, playing: () => playing }));
 
-  // play loop: skip removed parts, keep the face in sync
+  // play loop (outside React state): skip removed parts in the cut view, keep the face in sync
   useEffect(() => {
+    let raf = 0;
     const tick = () => {
       const v = scr.current;
       if (mode === "fast" && v && !v.paused) {
         let s = v.currentTime;
-        const n = nextKept(view.segments, s);
-        if (n === -1) { v.pause(); face.current?.pause(); }
-        else if (n !== null && n > s) { v.currentTime = n; s = n; }
-        const f = face.current;
-        if (f) {
-          const target = Math.max(0, s + dsync(plan, s));
-          if (Math.abs(f.currentTime - target) > 0.15) f.currentTime = target;
+        if (p.seq) {
+          const n = nextKept(view.segments, s);
+          if (n === -1) { v.pause(); face.current?.pause(); }
+          else if (n !== null && n > s) { v.currentTime = n; s = n; syncFace(n, true); }
         }
-        p.onTime(s);
+        syncFace(s);
+        timeStore.set(s);
       }
-      if (mode === "out" && out.current && !out.current.paused) p.onTime(t2s(view.segments, out.current.currentTime));
-      raf.current = requestAnimationFrame(tick);
+      if (mode === "out" && out.current && !out.current.paused) timeStore.set(t2s(view.segments, out.current.currentTime));
+      raf = requestAnimationFrame(tick);
     };
-    raf.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf.current);
-  }, [mode, view.segments, plan]);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [mode, view.segments, plan, p.seq]);
 
-  // exact frame after the playhead settles
   useEffect(() => {
     if (mode !== "exact") return;
-    const h = setTimeout(() => setFrameT(s2t(view.segments, p.time)), 250);
+    const h = setTimeout(() => setFrameT(s2t(view.segments, time)), 200);
     return () => clearTimeout(h);
-  }, [p.time, mode, view.segments, p.version]);
+  }, [time, mode, view.segments, p.version]);
 
-  const md = modeAt(plan, p.time);
-  const z = plan.zooms.find((x) => x.s <= p.time && p.time <= x.e);
+  const md = modeAt(plan, time);
+  const removed = !p.seq && plan.cuts.some((c) => c.enabled !== false && c.s <= time && time < c.e);
+  const z = plan.zooms.find((x) => x.s <= time && time <= x.e);
   let zs = 1;
-  if (z) zs = 1 + (z.z - 1) * Math.min(1, (p.time - z.s) / 0.6, (z.e - p.time) / 0.6);
-  const faceBig = md === "intro" || md === "talk" || md === "outro";
-  const chap = plan.chapters.find((c) => c.s <= p.time && p.time <= c.e);
-  const cards = plan.cards.filter((c) => c.s <= p.time && p.time <= c.e);
-  const tcards = plan.tcards.filter((c) => c.s <= p.time && p.time <= c.e);
-  const broll = plan.broll.find((b) => b.s <= p.time && p.time <= b.e);
+  if (z && !p.clean) zs = 1 + (z.z - 1) * Math.max(0, Math.min(1, (time - z.s) / 0.6, (z.e - time) / 0.6));
+  const faceBig = !p.clean && (md === "intro" || md === "talk" || md === "outro");
+  const chap = plan.chapters.find((c) => c.s <= time && time <= c.e);
+  const cards = plan.cards.filter((c) => c.s <= time && time <= c.e);
+  const tcards = plan.tcards.filter((c) => c.s <= time && time <= c.e);
+  const broll = plan.broll.find((b) => b.s <= time && time <= b.e);
+  const media = (plan.media || []).find((m) => m.s <= time && time <= m.e);
+  const g = !p.clean;
 
   function clickScreen(e: React.MouseEvent<HTMLDivElement>) {
     if (!p.pickPoint) return;
@@ -85,55 +99,63 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
     <div className="mt-pv">
       <div className="pv-tabs">
         {(["fast", "exact", "out"] as const).map((m) => (
-          <button key={m} className={mode === m ? "on" : ""} disabled={m === "out" && !p.output} onClick={() => { scr.current?.pause(); face.current?.pause(); out.current?.pause(); setMode(m); }}>
-            {{ fast: "پیش‌نمایش سریع", exact: "فریم دقیق ادیت", out: "خروجی ساخته‌شده" }[m]}
+          <button key={m} className={mode === m ? "on" : ""} disabled={m === "out" && !p.output}
+            onClick={() => { scr.current?.pause(); face.current?.pause(); out.current?.pause(); setMode(m); }}>
+            {{ fast: "پیش‌نمایش", exact: "فریم دقیق خروجی", out: "فایل ساخته‌شده" }[m]}
           </button>
         ))}
         <div className="grow" />
-        <span className="muted small nowrap" dir="ltr">src {fmt(p.time)} · out {fmt(s2t(view.segments, p.time))} / {fmt(view.total)}</span>
+        <span className="tc" dir="ltr">{tc(p.seq ? s2t(view.segments, time) : time)} <small>/ {tc(p.seq ? view.total : view.duration)}</small></span>
       </div>
       <div className="pv-stage">
         <div className="pv-169">
           {mode === "out" && p.output && <video ref={out} src={mediaUrl(p.output)} controls className="pv-full" />}
           {mode === "exact" && <img className="pv-full" src={engineUrl(`/projects/${p.pid}/mt/frame?t=${frameT.toFixed(3)}&w=960&v=${p.version}`)} />}
           {mode === "fast" && (
-            <div className={`pv-fast mode-${md}`}>
+            <div className={`pv-fast ${p.clean ? "clean" : ""} mode-${md}`}>
               <div className={`pv-win ${faceBig ? "hide" : ""} ${p.pickPoint ? "pick" : ""}`} onClick={clickScreen}>
                 <video ref={scr} src={mediaUrl(view.screen.path)} preload="auto" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
                   style={{ transform: `scale(${zs})`, transformOrigin: z ? `${(z.cx / 1920) * 100}% ${(z.cy / 1032) * 100}%` : "50% 50%" }} />
               </div>
               {view.face && (
-                <div className={`pv-face ${faceBig ? "big" : ""}`}>
+                <div className={`pv-face ${faceBig ? "big" : ""} ${p.clean ? "hide" : ""}`}>
                   <video ref={face} src={mediaUrl(view.face.path)} muted preload="auto" />
                 </div>
               )}
-              {md === "intro" && p.time < plan.intro_end && s2t(view.segments, p.time) < 6.8 && plan.title1 && (
-                <div className="pv-title"><b>{plan.title1}</b><span>{plan.title2}</span></div>
+              {g && md === "intro" && s2t(view.segments, time) < 6.8 && plan.title1 && <div className="pv-title"><b>{plan.title1}</b><span>{plan.title2}</span></div>}
+              {g && broll && <div className="pv-broll"><span className="pill red">{broll.label || "بی‌رول"}</span><small>نمایش از {tc(broll.src)}</small></div>}
+              {g && media && (
+                <div className={`pv-media ${media.mode === "full" ? "full" : ""}`}>
+                  {media.kind === "image" ? <img src={mediaUrl(media.path)} /> : <div className="vid">🎞 {media.path.split(/[\\/]/).pop()}</div>}
+                  {media.label && <span className="pill red">{media.label}</span>}
+                </div>
               )}
-              {broll && <div className="pv-broll"><span className="pill red">{broll.label || "b-roll"}</span><small>نمایش از {fmt(broll.src)}</small></div>}
-              {!faceBig && chap && <div className="pv-chap"><i />{chap.text}</div>}
-              {!faceBig && cards.map((c, i) => (
+              {g && !faceBig && chap && <div className="pv-chap"><i />{chap.text}</div>}
+              {g && !faceBig && cards.map((c, i) => (
                 <div key={c.id} className="pv-card" style={{ top: `${12 + (c.y === 330 ? 20 : 0) + i * 2}%`, borderColor: CARD_COLORS[c.color] }}>
                   <small>{c.title}</small><b style={{ color: CARD_COLORS[c.color] }}>{c.value}</b><small>{c.sub}</small>
                 </div>
               ))}
-              {md === "talk" && tcards.map((c) => (
+              {g && md === "talk" && tcards.map((c) => (
                 <div key={c.id} className={`pv-tcard ${c.side === "L" ? "l" : "r"}`} style={{ borderColor: CARD_COLORS[c.color] }}>
                   <small>{c.title}</small><b style={{ color: CARD_COLORS[c.color] }}>{c.value}</b><small>{c.sub}</small>
                 </div>
               ))}
-              {md === "outro" && <div className="pv-outro">👍 SUBSCRIBE 🔔</div>}
-              {!faceBig && <div className="pv-wm">● {plan.watermark}</div>}
+              {g && md === "outro" && <div className="pv-outro">👍 SUBSCRIBE 🔔</div>}
+              {g && !faceBig && plan.watermark && <div className="pv-wm">● {plan.watermark}</div>}
+              {removed && <div className="pv-removed">این قسمت حذف شده است</div>}
             </div>
           )}
         </div>
       </div>
-      <div className="pv-ctl">
-        <button onClick={() => seek(Math.max(0, p.time - 5))}>⏪ ۵</button>
-        <button onClick={() => seek(Math.max(0, p.time - 1 / 30))}>◀︎</button>
-        <button className="play" onClick={toggle}>{playing ? "⏸" : "▶"}</button>
-        <button onClick={() => seek(p.time + 1 / 30)}>▶︎</button>
-        <button onClick={() => seek(p.time + 5)}>۵ ⏩</button>
+      <div className="pv-ctl" dir="ltr">
+        <button title="شروع (Home)" onClick={() => seek(plan.start)}>|◀</button>
+        <button title="۵ ثانیه عقب (J)" onClick={() => seek(timeStore.get() - 5)}>−5s</button>
+        <button title="فریم قبل (←)" onClick={() => seek(timeStore.get() - 1 / 30)}>◀︎</button>
+        <button className="play" title="پخش / توقف (Space)" onClick={toggle}>{playing ? "❚❚" : "▶"}</button>
+        <button title="فریم بعد (→)" onClick={() => seek(timeStore.get() + 1 / 30)}>▶︎</button>
+        <button title="۵ ثانیه جلو (L)" onClick={() => seek(timeStore.get() + 5)}>+5s</button>
+        <button title="پایان (End)" onClick={() => seek(plan.end - 0.1)}>▶|</button>
         {p.pickPoint && <span className="pick-hint">روی تصویر کلیک کنید تا مرکز زوم انتخاب شود</span>}
       </div>
     </div>
