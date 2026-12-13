@@ -244,9 +244,12 @@ def create_project(body: dict = Body(...)):
         raise UserError("FFmpeg نصب نیست. اول از صفحه راه‌اندازی آن را نصب کنید.")
     p = pipeline.create_project(body.get("name", ""), body.get("files", []), body.get("assets", []),
                                 body.get("notes", ""), body.get("recipe"))
-    if body.get("media"):
+    if body.get("media") or body.get("style_ref"):
         from .mt import media
-        media.add_to_pool(p, body["media"])
+        if body.get("media"):
+            media.add_to_pool(p, body["media"])
+        if body.get("style_ref"):
+            media.P.ensure(p)["style_ref"] = str(body["style_ref"])
         project.save(p)
     return p
 
@@ -585,7 +588,9 @@ def _mt_view(p: dict) -> dict:
             "words": words, "duration": m["probe"]["duration"], "screen": {"path": m["path"], "id": m["id"]},
             "face": {"path": f["path"], "id": f["id"]} if f else None,
             "sync_windows": (mt["steps"].get("sync") or {}).get("windows", []), "verbatim": mt.get("verbatim", {}),
-            "pool": mt.get("pool", [])}
+            "pool": mt.get("pool", []), "proxies": work.proxies_ready(p),
+            "heights": __import__("vidyar_engine.mt.finish", fromlist=["x"]).allowed_heights(p),
+            "screen_h": int(m["probe"].get("height") or 1080), "bg_presets": P.BG_PRESETS}
 
 
 @app.get("/projects/{pid}/mt")
@@ -646,6 +651,61 @@ def mt_pool(pid: str, body: dict = Body(...)):
     return _mt_view(project.update(pid, f))
 
 
+@app.post("/projects/{pid}/mt/mgseg/{sid}/rebuild")
+def mt_mg_rebuild(pid: str, sid: str):
+    """Write the scenes of one motion-graphics segment again from what is said there."""
+    from . import llm as llm_mod
+    from .mt import directives, enhance, plan as P
+
+    def fn(p, job):
+        mt = P.ensure(p)
+        pl = mt["plan"]
+        g = next((x for x in pl.get("mg_segs") or [] if x["id"] == sid), None)
+        if not g:
+            raise UserError("این بخش موشن‌گرافیک پیدا نشد")
+        sents = enhance.sentences(mt, P.TL(P.build_segments(pl, mt["sil"])))
+        conf = llm_mod.configured()
+        client = llm_mod.LLM() if conf.get("ok") else None
+        g["scenes"] = directives.mg_script(client, sents, g["s"], g["e"], (g.get("style") or {}).get("pace", "medium"), p.get("notes") or "")
+        project.save(p)
+        return {"scenes": len(g["scenes"])}
+    return _pjob(pid, "mt_mg", "ساخت دوباره‌ی موشن‌گرافیک", fn, heavy=False)
+
+
+@app.post("/projects/{pid}/mt/style")
+def mt_style(pid: str, body: dict = Body(...)):
+    """Apply the style of a reference video (file or link) to a motion-graphics segment (or all)."""
+    from . import llm as llm_mod
+    from .mt import plan as P, style
+
+    def fn(p, job):
+        conf = llm_mod.configured()
+        st = style.analyze(p, body["source"], llm_mod.LLM() if conf.get("ok") else None, job)
+        pl = P.ensure(p)["plan"]
+        for g in pl.get("mg_segs") or []:
+            if not body.get("id") or g["id"] == body["id"]:
+                g["style"] = st
+        P.ensure(p)["style_ref"] = body["source"]
+        project.save(p)
+        return {k: v for k, v in st.items() if k != "palette"}
+    return _pjob(pid, "mt_style", "خواندن سبک ویدیوی نمونه", fn, heavy=False)
+
+
+@app.post("/projects/{pid}/mt/proxies")
+def mt_proxies(pid: str):
+    from .mt import work
+
+    def fn(p, job):
+        return {w: str(work.make_proxy(p, w, job) or "") for w in ("screen", "face")}
+    return _pjob(pid, "mt_proxy", "ساخت نسخه‌ی پیش‌نمایش", fn, heavy=False)
+
+
+@app.get("/projects/{pid}/mt/estimate")
+def mt_estimate(pid: str, h: int = 1080):
+    from .mt import finish
+    return finish.estimate(project.load(pid), h)
+
+
 @app.get("/projects/{pid}/mt/frame")
 def mt_frame(pid: str, t: float = 0.0, w: int = 960):
     """The exact compositor frame at timeline second t (JPEG)."""
@@ -661,13 +721,13 @@ def mt_frame(pid: str, t: float = 0.0, w: int = 960):
     c = _COMP.get(pid)
     if not c or c[0] != key:
         _COMP.clear()
-        c = (key, Comp(p))
+        c = (key, Comp(p, 540, still=True))
         _COMP[pid] = c
     comp = c[1]
     i = max(0, min(comp.tl.nf - 1, int(round(t * P.FPS))))
     img = comp.render_single(i)
-    if w and w < 1920:
-        img = cv2.resize(img, (w, int(w * 1080 / 1920)), interpolation=cv2.INTER_AREA)
+    if w and w != img.shape[1]:
+        img = cv2.resize(img, (w, int(w * 9 / 16)), interpolation=cv2.INTER_AREA)
     ok, buf = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])
     from fastapi.responses import Response
     return Response(buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})

@@ -200,6 +200,8 @@ class Ctx:
         self.font = brand.get("title_font", "Vazirmatn")
         self.src = src
         self.bgframe: Image.Image | None = None   # current background (for frosted glass)
+        self.box = brand.get("box", "glass")      # glass | solid | outline (from a reference style)
+        self.card = brand.get("card", "#1D1330")
 
     def t(self, text: str, size: int, color: str | None = None, weight: str = "Black", max_w: float = 0.8, lines: int = 2,
           stroke: float = 0, shadow: bool = True, align: str = "center") -> Image.Image:
@@ -237,6 +239,15 @@ def glass(cv: Image.Image, ctx: Ctx, x: float, y: float, w: int, h: int, alpha: 
     if alpha <= 0.01 or w < 4 or h < 4:
         return
     r = int(r if r is not None else 30 * ctx.s)
+    if ctx.box in ("solid", "outline"):   # style taken from a reference video
+        with Layer(cv) as d:
+            box = [int(x), int(y), int(x + w), int(y + h)]
+            if ctx.box == "solid":
+                d.rounded_rectangle(box, radius=r, fill=tr.rgba(ctx.card, 0.94 * alpha))
+            else:
+                d.rounded_rectangle(box, radius=r, fill=tr.rgba(ctx.card, 0.35 * alpha), outline=tr.rgba(ctx.primary, alpha),
+                                    width=max(2, int(4 * ctx.s)))
+        return
     rr, gg, bb, _ = tr.rgba(tint)
     mask, fill, edge, sh = _glass_shape(int(w), int(h), r, (rr, gg, bb, strength), (255, 255, 255, 120))
     x, y = int(x), int(y)
@@ -1002,7 +1013,8 @@ class Background:
         self.xx, self.yy = xx / self.lw, yy / self.lh
         t = self.xx * 0.55 + self.yy * 0.45
         self.base = bg[None, None, :] * (1 - 0.55 * t[..., None])
-        self.blobs = [((140, 80, 255), 0.30, 0.25, 0.22, 0.17, 0.42, 0.11), ((255, 70, 160), 0.18, 0.8, 0.7, 0.13, 0.36, 0.08),
+        gl = [tuple(tr.rgba(x)[:3]) for x in (brand.get("bg_glows") or ["#8C50FF", "#FF46A0"])] + [(140, 80, 255), (255, 70, 160)]
+        self.blobs = [(gl[0], 0.30, 0.25, 0.22, 0.17, 0.42, 0.11), (gl[1], 0.18, 0.8, 0.7, 0.13, 0.36, 0.08),
                       (tuple(tr.rgba(c.get("primary", "#FFD400"))[:3]), 0.07, 0.7, 0.25, 0.09, 0.3, 0.13)]
         v = np.sqrt(((self.xx - 0.5) * 1.15) ** 2 + ((self.yy - 0.5) * 1.15) ** 2)
         self.vig = (1 - np.clip(v - 0.35, 0, 1) * 0.65)[..., None]
@@ -1057,6 +1069,41 @@ def wipe(cv: Image.Image, u: float, color: str) -> None:
 
 
 # ------------------------------------------------------------------ segment rendering
+
+class Painter:
+    """Frames of a motion-graphics segment on demand (exact-frame preview, compositor without a pre-render)."""
+
+    def __init__(self, scenes: list[dict], W: int, H: int, fps: float, brand: dict, src: str | None = None, words: list[dict] | None = None):
+        self.ctx = Ctx(W, H, fps, brand, src)
+        self.bg = Background(W, H, brand)
+        self.built = []
+        for sc in sorted(scenes, key=lambda x: x["s"]):
+            cls = CLASSES.get(sc["type"])
+            if not cls:
+                continue
+            ws = [dict(w, s=w["s"] - sc["s"], e=w["e"] - sc["s"]) for w in (words or []) if sc["s"] - 0.2 <= w["s"] < sc["e"]]
+            try:
+                self.built.append((sc["s"], sc["e"], cls(self.ctx, sc.get("data") or {}, sc["e"] - sc["s"], ws)))
+            except Exception as e:  # noqa: BLE001
+                log.warning("scene %s failed: %s", sc.get("type"), e)
+
+    def frame(self, t: float) -> np.ndarray:
+        cv = self.bg.frame(t)
+        self.ctx.bgframe = cv
+        fr = cv.copy()
+        for s, e, scene in self.built:
+            if s <= t < e:
+                scene.draw(fr, t - s)
+        for s, e, scene in self.built[1:]:
+            if s - 0.2 <= t < s + 0.25:
+                wipe(fr, (t - (s - 0.2)) / 0.45, self.ctx.primary if int(s) % 2 == 0 else self.ctx.lav)
+        return np.asarray(fr.convert("RGB"))
+
+    def close(self):
+        for _, _, scene in self.built:
+            if hasattr(scene, "close"):
+                scene.close()
+
 
 def render_segment(scenes: list[dict], duration: float, W: int, H: int, fps: float, brand: dict, out: Path,
                    src: str | None = None, progress=None, words: list[dict] | None = None) -> Path:
