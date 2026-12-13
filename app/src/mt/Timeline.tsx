@@ -8,7 +8,7 @@ import { thumbUrl } from "../api";
 import { timeStore } from "./timeStore";
 import { CARD_COLORS, Item, MtView, Plan, clips, dsync, reasonOf, s2t, t2s, tc } from "./tl";
 
-export type TrackKey = "cuts" | "protect" | "zooms" | "chapters" | "cards" | "tcards" | "talk" | "broll" | "inserts" | "outro" | "plan" | "media" | "clip";
+export type TrackKey = "cuts" | "protect" | "zooms" | "chapters" | "cards" | "tcards" | "talk" | "broll" | "inserts" | "outro" | "plan" | "media" | "clip" | "mg_segs" | "sync";
 export interface Sel { track: TrackKey; id: string }
 export type Tool = "select" | "razor";
 
@@ -26,19 +26,20 @@ interface Props {
 const HEAD = 118;
 const ROWS: { key: string; label: string; h: number; cls?: string }[] = [
   { key: "modes", label: "حالت‌ها", h: 22 },
+  { key: "mgfx", label: "V5 · موشن‌گرافیک", h: 24 },
   { key: "media", label: "V4 · رسانه / بی‌رول", h: 26 },
   { key: "graphics", label: "V3 · فصل / کارت", h: 26 },
   { key: "zooms", label: "V2 · زوم", h: 24 },
   { key: "talk", label: "توضیح (صورت)", h: 22 },
   { key: "v1", label: "V1 · ویدیو", h: 46, cls: "v1" },
-  { key: "face", label: "دوربین", h: 18 },
+  { key: "face", label: "دوربین · سینک", h: 18 },
   { key: "a1", label: "A1 · صدا", h: 46, cls: "a1" },
   { key: "cuts", label: "کات‌ها", h: 24 },
   { key: "outro", label: "اوترو", h: 22 },
   { key: "words", label: "متن", h: 26 },
 ];
-const MODE_COL: Record<string, string> = { intro: "#6b4fa8", main: "#2c2c34", talk: "#2d6aa3", vert: "#9a6420", outro: "#3b8a5a" };
-const MODE_LABEL: Record<string, string> = { intro: "اینترو", main: "اسکرین", talk: "توضیح", vert: "عمودی", outro: "اوترو" };
+const MODE_COL: Record<string, string> = { mgfx: "#b8860b", intro: "#6b4fa8", main: "#2c2c34", talk: "#2d6aa3", vert: "#9a6420", outro: "#3b8a5a" };
+const MODE_LABEL: Record<string, string> = { mgfx: "موشن‌گرافیک", intro: "اینترو", main: "اسکرین", talk: "توضیح", vert: "عمودی", outro: "اوترو" };
 
 type Ghost = { track: TrackKey; item: Item } | null;
 type Map = { x: (src: number) => number; inv: (x: number) => number; pps: number };
@@ -203,6 +204,10 @@ export default function Timeline(p: Props) {
     drag.current = null;
     const g = ghost;
     setGhost(null);
+    if (d && !d.moved && d.mode !== "pt" && d.track !== "clip") {   // a click on an item: jump there when the playhead is elsewhere
+      const t = timeStore.get();
+      if (t < d.orig.s || t > d.orig.e) p.onSeek(d.orig.s + 0.05);
+    }
     if (!d || !d.moved || !g) return;
     const it = g.item;
     if (d.mode === "pt") {
@@ -234,11 +239,12 @@ export default function Timeline(p: Props) {
     const out: { s: number; e: number; m: string }[] = [];
     const pts = new Set<number>([plan.start, plan.end, plan.intro_end, plan.out_src || plan.end]);
     plan.talk.forEach((x) => { pts.add(x.s); pts.add(x.e); });
+    (plan.mg_segs || []).forEach((x) => { pts.add(x.s); pts.add(x.e); });
     if (plan.vert) { pts.add(plan.vert.s); pts.add(plan.vert.e); }
     const arr = [...pts].filter((x) => x >= plan.start && x <= plan.end).sort((a, b) => a - b);
     for (let i = 0; i + 1 < arr.length; i++) {
       const s = arr[i], e = arr[i + 1], mid = (s + e) / 2;
-      const m = mid < plan.intro_end ? "intro" : plan.out_src && mid >= plan.out_src ? "outro" : plan.vert && mid >= plan.vert.s && mid < plan.vert.e ? "vert" : plan.talk.some((x) => x.s <= mid && mid < x.e) ? "talk" : "main";
+      const m = (plan.mg_segs || []).some((g) => g.s <= mid && mid < g.e) && !(plan.out_src && mid >= plan.out_src) ? "mgfx" : mid < plan.intro_end ? "intro" : plan.out_src && mid >= plan.out_src ? "outro" : plan.vert && mid >= plan.vert.s && mid < plan.vert.e ? "vert" : plan.talk.some((x) => x.s <= mid && mid < x.e) ? "talk" : "main";
       if (out.length && out[out.length - 1].m === m) out[out.length - 1].e = e;
       else out.push({ s, e, m });
     }
@@ -299,6 +305,7 @@ export default function Timeline(p: Props) {
               {pt("plan", "intro_end", plan.intro_end, "پایان اینترو", "#b48cff")}
               {plan.out_src > 0 && pt("plan", "out_src", plan.out_src, "شروع اوترو", "#5fd38d")}
             </div>
+            <Lane {...common} h={24} track="mg_segs" items={itemsOf("mg_segs", plan.mg_segs || [])} label={(x) => `✦ موشن‌گرافیک · ${(x.scenes || []).length} صحنه`} color={() => "#b8860b"} />
             <Lane {...common} h={26} track="media" items={itemsOf("media", plan.media || [])} label={(x) => `🖼 ${x.label || x.note || "رسانه"}`} color={() => "#b3478f"}>
               <Lane {...common} h={26} track="broll" inner items={itemsOf("broll", plan.broll)} label={(x) => `▣ ${x.label || "بی‌رول"}`} color={() => "#c2453f"} />
               {plan.inserts.map((x) => pt("inserts", x.id, x.at, "▶ درج ویدیو", "#2f8fe0"))}
@@ -351,10 +358,19 @@ export default function Timeline(p: Props) {
               {(plan.splits || []).map((s, i) => <div key={i} className="tl-split" style={{ transform: `translateX(${map.x(s)}px)` }} />)}
             </div>
             <div className="tl-lane" style={{ height: 18 }}>
-              {view.face ? (plan.dsync.length ? plan.dsync : [[1e9, 0, 0, 0] as [number, number, number, number]]).map((d, i) => {
+              {!view.face ? <span className="muted small">بدون دوربین</span> : (plan.sync_check || []).length ? (plan.sync_check || []).map((c, i) => {
+                const user = (plan.sync_fix || []).find((f) => f.by === "user" && f.s <= c.s + 0.01 && c.e <= f.e + 0.01);
+                const x0 = map.x(c.s), x1 = map.x(c.e);
+                if (x1 < win[0] || x0 > win[1] || x1 - x0 < 1) return null;
+                const id = `${c.s}`;
+                const on = p.sel?.track === "sync" && p.sel.id === id;
+                return <div key={i} className={`tl-syncseg ${user ? "user" : c.fixed ? "fixed" : c.ok ? "" : "low"} ${on ? "sel" : ""}`} style={{ transform: `translateX(${x0}px)`, width: Math.max(2, x1 - x0 - 1) }}
+                  title={`سینک ${(user ? user.d : c.d).toFixed(3)}s · اطمینان ${Math.min(100, Math.round(c.corr * 100))}٪${c.fixed ? " · خودکار اصلاح شد" : ""}${user ? " · دستی" : ""}`}
+                  onPointerDown={(e) => { e.stopPropagation(); p.onSelect({ track: "sync", id }); }}>{x1 - x0 > 70 ? `${(user ? user.d : c.d).toFixed(2)}s · ${Math.min(100, Math.round(c.corr * 100))}٪` : ""}</div>;
+              }) : (plan.dsync.length ? plan.dsync : [[1e9, 0, 0, 0] as [number, number, number, number]]).map((d, i) => {
                 const from = i ? plan.dsync[i - 1][0] : plan.start;
                 return <span key={i} className="tl-sync" style={{ transform: `translateX(${map.x(from)}px)` }}>⇆ دوربین {dsync(plan, from + 0.01).toFixed(2)}s</span>;
-              }) : <span className="muted small">بدون دوربین</span>}
+              })}
             </div>
             <div className="tl-lane a1" style={{ height: 46 }} onPointerDown={(e) => { if (p.tool === "razor") { e.stopPropagation(); razor(e); } }}>
               <canvas ref={canvas} className="tl-wave" />

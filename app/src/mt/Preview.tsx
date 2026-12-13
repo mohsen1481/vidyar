@@ -1,9 +1,9 @@
 // Preview (Program monitor): plays the cut video (removed parts skipped) or the whole recording; "clean" shows only
 // the cut picture without any graphics; "exact frame" is the real rendered frame; "output" plays the built file.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { engineUrl, mediaUrl } from "../api";
+import { engineUrl, mediaUrl, post } from "../api";
 import { timeStore, useTime } from "./timeStore";
-import { CARD_COLORS, MtView, Plan, dsync, modeAt, nextKept, s2t, t2s, tc } from "./tl";
+import { CARD_COLORS, MtView, Plan, bgCss, dsync, modeAt, nextKept, s2t, t2s, tc } from "./tl";
 
 export interface PreviewHandle { seek: (s: number) => void; toggle: () => void; playing: () => boolean }
 interface Props {
@@ -18,6 +18,12 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
   const out = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [frameT, setFrameT] = useState(0);
+  const [err, setErr] = useState<string | null>(null);
+  // previews: light proxies (time == audio time); without them the originals (shifted by the audio/video offset)
+  const pxs = p.view.proxies || { screen: null, face: null };
+  const scrSrc = pxs.screen || p.view.screen.path, faceSrc = pxs.face || p.view.face?.path || "";
+  const offS = pxs.screen ? 0 : Math.max(0, p.plan.aoff?.screen || 0);
+  const offF = pxs.face ? 0 : Math.max(0, p.plan.aoff?.face || 0);
   const time = useTime(15);
   const { plan, view } = p;
   useEffect(() => localStorage.setItem("vidyar.pv", mode), [mode]);
@@ -25,24 +31,25 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
   const syncFace = (s: number, force = false) => {
     const f = face.current;
     if (!f) return;
-    const target = Math.max(0, s + dsync(plan, s));
+    const target = Math.max(0, s + dsync(plan, s) + offF);
     if (force || Math.abs(f.currentTime - target) > 0.12) f.currentTime = target;
   };
   const seek = (s: number) => {
     s = Math.max(0, Math.min(view.duration, s));
     if (p.seq) { const n = nextKept(view.segments, s); if (n !== null && n >= 0 && n > s) s = n; }
     if (mode === "out" && out.current) out.current.currentTime = s2t(view.segments, s);
-    if (scr.current) scr.current.currentTime = s;
+    if (scr.current) scr.current.currentTime = s + offS;
     syncFace(s, true);
     timeStore.set(s);
   };
   const toggle = () => {
     const v = mode === "out" ? out.current : scr.current;
-    if (!v) return;
+    if (!v) { setErr("ویدیو هنوز آماده نیست"); return; }
     if (v.paused) {
-      if (mode === "exact") setMode("fast");
-      if (p.seq && mode !== "out") { const n = nextKept(view.segments, v.currentTime); if (n === -1) seek(plan.start); }
-      v.play().catch(() => {});
+      if (mode === "exact") setMode("fast");     // the players stay mounted, so play works from any view
+      if (p.seq && mode !== "out") { const n = nextKept(view.segments, v.currentTime - offS); if (n === -1) seek(plan.start); }
+      setErr(null);
+      v.play().catch((e) => setErr("پخش نشد: " + (e?.message || e)));
       if (mode !== "out") face.current?.play().catch(() => {});
     } else { v.pause(); face.current?.pause(); }
   };
@@ -53,12 +60,12 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
     let raf = 0;
     const tick = () => {
       const v = scr.current;
-      if (mode === "fast" && v && !v.paused) {
-        let s = v.currentTime;
+      if (mode !== "out" && v && !v.paused) {
+        let s = v.currentTime - offS;
         if (p.seq) {
           const n = nextKept(view.segments, s);
           if (n === -1) { v.pause(); face.current?.pause(); }
-          else if (n !== null && n > s) { v.currentTime = n; s = n; syncFace(n, true); }
+          else if (n !== null && n > s) { v.currentTime = n + offS; s = n; syncFace(n, true); }
         }
         syncFace(s);
         timeStore.set(s);
@@ -68,7 +75,7 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [mode, view.segments, plan, p.seq]);
+  }, [mode, view.segments, plan, p.seq, offS, offF]);
 
   useEffect(() => {
     if (mode !== "exact") return;
@@ -81,7 +88,7 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
   const z = plan.zooms.find((x) => x.s <= time && time <= x.e);
   let zs = 1;
   if (z && !p.clean) zs = 1 + (z.z - 1) * Math.max(0, Math.min(1, (time - z.s) / 0.6, (z.e - time) / 0.6));
-  const faceBig = !p.clean && (md === "intro" || md === "talk" || md === "outro");
+  const faceBig = !p.clean && (md === "intro" || md === "talk" || md === "outro" || md === "mgfx");
   const chap = plan.chapters.find((c) => c.s <= time && time <= c.e);
   const cards = plan.cards.filter((c) => c.s <= time && time <= c.e);
   const tcards = plan.tcards.filter((c) => c.s <= time && time <= c.e);
@@ -109,17 +116,18 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
       </div>
       <div className="pv-stage">
         <div className="pv-169">
-          {mode === "out" && p.output && <video ref={out} src={mediaUrl(p.output)} controls className="pv-full" />}
-          {mode === "exact" && <img className="pv-full" src={engineUrl(`/projects/${p.pid}/mt/frame?t=${frameT.toFixed(3)}&w=960&v=${p.version}`)} />}
-          {mode === "fast" && (
-            <div className={`pv-fast ${p.clean ? "clean" : ""} mode-${md}`}>
+          {p.output && <video ref={out} src={mediaUrl(p.output)} controls className={`pv-full ${mode === "out" ? "" : "gone"}`} onError={() => setErr("فایل خروجی پخش نشد")} />}
+          {mode === "exact" && <img className="pv-full pv-top" src={engineUrl(`/projects/${p.pid}/mt/frame?t=${frameT.toFixed(3)}&w=960&v=${p.version}`)} />}
+          {(
+            <div className={`pv-fast ${p.clean ? "clean" : ""} mode-${md} ${mode === "fast" ? "" : "gone"}`} style={{ background: p.clean ? "#000" : bgCss(plan.bg) }}>
               <div className={`pv-win ${faceBig ? "hide" : ""} ${p.pickPoint ? "pick" : ""}`} onClick={clickScreen}>
-                <video ref={scr} src={mediaUrl(view.screen.path)} preload="auto" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
+                <video ref={scr} src={mediaUrl(scrSrc)} preload="auto" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
+                  onError={() => setErr(view.proxies?.screen ? "پخش اسکرین ممکن نشد" : "این فرمت در پیش‌نمایش پخش نمی‌شود؛ نسخه‌ی سبک پیش‌نمایش را بسازید")}
                   style={{ transform: `scale(${zs})`, transformOrigin: z ? `${(z.cx / 1920) * 100}% ${(z.cy / 1032) * 100}%` : "50% 50%" }} />
               </div>
               {view.face && (
-                <div className={`pv-face ${faceBig ? "big" : ""} ${p.clean ? "hide" : ""}`}>
-                  <video ref={face} src={mediaUrl(view.face.path)} muted preload="auto" />
+                <div className={`pv-face ${faceBig ? "big" : ""} ${p.clean || (!p.clean && md === "mgfx") ? "hide" : ""}`}>
+                  <video ref={face} src={mediaUrl(faceSrc)} muted preload="auto" />
                 </div>
               )}
               {g && md === "intro" && s2t(view.segments, time) < 6.8 && plan.title1 && <div className="pv-title"><b>{plan.title1}</b><span>{plan.title2}</span></div>}
@@ -142,8 +150,16 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
                 </div>
               ))}
               {g && md === "outro" && <div className="pv-outro">👍 SUBSCRIBE 🔔</div>}
+              {g && md === "mgfx" && (() => {
+                const seg = (plan.mg_segs || []).find((x) => x.s <= time && time < x.e)!;
+                const sc = (seg?.scenes || []).find((x: any) => x.s <= time && time < x.e) || seg?.scenes?.[0];
+                const d = sc?.data || {};
+                const txt = d.title || d.text || d.name || d.value || (d.phrases || d.items || d.steps || []).map((x: any) => (typeof x === "string" ? x : x.text || x.title)).join(" · ");
+                return <div className="pv-mg" style={{ background: bgCss(plan.bg) }}><small>موشن‌گرافیک · {sc?.type}</small><b dir="auto">{txt}</b><i>برای دیدن تصویر دقیق، «فریم دقیق خروجی» را بزنید</i></div>;
+              })()}
               {g && !faceBig && plan.watermark && <div className="pv-wm">● {plan.watermark}</div>}
               {removed && <div className="pv-removed">این قسمت حذف شده است</div>}
+              {!view.proxies?.screen && <div className="pv-noproxy">پیش‌نمایش از فایل اصلی <button onClick={() => post(`/projects/${p.pid}/mt/proxies`, {})}>ساخت نسخه‌ی سبک</button></div>}
             </div>
           )}
         </div>
@@ -157,6 +173,7 @@ export default forwardRef<PreviewHandle, Props>(function Preview(p, ref) {
         <button title="۵ ثانیه جلو (L)" onClick={() => seek(timeStore.get() + 5)}>+5s</button>
         <button title="پایان (End)" onClick={() => seek(plan.end - 0.1)}>▶|</button>
         {p.pickPoint && <span className="pick-hint">روی تصویر کلیک کنید تا مرکز زوم انتخاب شود</span>}
+        {err && <span className="pv-err" dir="rtl">⚠ {err}</span>}
       </div>
     </div>
   );

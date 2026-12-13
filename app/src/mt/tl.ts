@@ -7,9 +7,24 @@ export interface Plan {
   intro_end: number; talk: Item[]; out_src: number; vert: { s: number; e: number; crop: number[] } | null;
   title1: string; title2: string; sample_pill: { text: string; s: number };
   broll: Item[]; chapters: Item[]; zooms: Item[]; cards: Item[]; tcards: Item[]; media: Item[]; splits: number[];
+  aoff: { screen: number; face: number }; sync_fix: Item[]; sync_check: { s: number; e: number; d: number; exp: number; corr: number; ok: boolean; fixed?: boolean }[];
+  bg: BgSpec; export_h: number; mg_segs: Item[];
+  directives: { text: string; action: string; done?: boolean; what?: string; unsure?: boolean; why?: string; s?: number; e?: number; file?: string }[];
   outro: { like: number; sub: number; bell: number; comment: number; comment_text: string };
   music_under: number; screen_rows: number; locked?: Record<string, boolean>;
 }
+export interface BgSpec { preset?: string; style: string; top: string; bottom: string; glow1: string; glow2: string; glow3: string }
+
+/** CSS for the edit's background (mirrors gfx.background_spec). */
+export function bgCss(b: BgSpec | undefined): string {
+  if (!b) return "linear-gradient(#10051e,#1e0932)";
+  const lin = `linear-gradient(${b.top}, ${b.bottom})`;
+  if (b.style === "linear") return `radial-gradient(circle at 100% 0, ${b.glow1}40 0, transparent 60%), ${lin}`;
+  if (b.style === "radial") return `radial-gradient(circle at 50% 45%, ${b.glow1}80 0, transparent 60%), radial-gradient(circle at 50% 100%, ${b.glow3}60 0, transparent 45%), ${lin}`;
+  if (b.style === "mesh") return `radial-gradient(circle at 0 0, ${b.glow1}80 0, transparent 45%), radial-gradient(circle at 100% 0, ${b.glow2}70 0, transparent 45%), radial-gradient(circle at 100% 100%, ${b.glow3}70 0, transparent 45%), ${lin}`;
+  return `radial-gradient(circle at 14% 15%, ${b.glow1}70 0, transparent 42%), radial-gradient(circle at 90% 90%, ${b.glow2}55 0, transparent 40%), radial-gradient(circle at 52% 52%, ${b.glow3}50 0, transparent 55%), ${lin}`;
+}
+
 export interface Seg { kind: "src" | "mg"; source_from: number; duration: number; timeline_at: number; src_at?: number }
 export interface StepState { done: boolean; stale: boolean; at?: number; report?: any }
 export interface MtView {
@@ -18,6 +33,7 @@ export interface MtView {
   screen: { path: string; id: string }; face: { path: string; id: string } | null;
   sync_windows: [number, number, number][]; verbatim: Record<string, string>;
   pool: { id: string; path: string; kind: string; dur: number; note: string; label: string }[];
+  proxies: { screen: string | null; face: string | null }; heights: number[]; screen_h: number; bg_presets: Record<string, BgSpec>;
 }
 
 /** Timecode like Premiere (mm:ss:ff at 30 fps). */
@@ -78,6 +94,7 @@ export function nextKept(segs: Seg[], s: number): number | null {
 }
 
 export function dsync(plan: Plan, s: number): number {
+  for (const f of plan.sync_fix || []) if (f.s <= s && s < f.e) return f.d;
   const ds = plan.dsync || [];
   if (!ds.length) return 0;
   for (const [until, base, ref, slope] of ds) if (s < until) return base + (s - ref) * slope;
@@ -86,6 +103,7 @@ export function dsync(plan: Plan, s: number): number {
 }
 
 export function modeAt(plan: Plan, s: number): string {
+  if ((plan.mg_segs || []).some((g) => g.s <= s && s < g.e) && !(plan.out_src && s >= plan.out_src)) return "mgfx";
   if (s < plan.intro_end) return "intro";
   if (plan.out_src && s >= plan.out_src) return "outro";
   if (plan.vert && s >= plan.vert.s && s < plan.vert.e) return "vert";

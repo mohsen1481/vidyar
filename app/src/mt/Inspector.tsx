@@ -4,7 +4,7 @@ import { pickFiles, FILTERS, post, thumbUrl, mediaUrl } from "../api";
 import { timeStore } from "./timeStore";
 import { Field, Toggle } from "../ui";
 import { Sel, TrackKey } from "./Timeline";
-import { CARD_COLORS, Item, MtView, Plan, REASON, fmt } from "./tl";
+import { BgSpec, CARD_COLORS, Item, MtView, Plan, REASON, bgCss, fmt } from "./tl";
 
 interface Props {
   view: MtView; plan: Plan; sel: Sel | null; pid: string; onView: (v: MtView) => void;
@@ -17,8 +17,24 @@ interface Props {
 
 const TRACK_NAME: Record<string, string> = {
   cuts: "کات", protect: "پخش نمونه (بدون کات)", zooms: "زوم", chapters: "فصل", cards: "کارت ستون راست", tcards: "کارت کناری (حالت توضیح)",
-  talk: "صورت تمام‌صفحه (توضیح)", broll: "بی‌رول اینترو", inserts: "درج ویدیوی موشن‌گرافیک", media: "عکس / ویدیوی نمایشی",
+  talk: "صورت تمام‌صفحه (توضیح)", broll: "بی‌رول اینترو", inserts: "درج ویدیوی موشن‌گرافیک", media: "عکس / ویدیوی نمایشی", mg_segs: "موشن‌گرافیک تمام‌صفحه",
 };
+const SCENE_TYPES: Record<string, string> = { title: "تیتر", words: "تایپوگرافی", keyword: "کلمه کلیدی", bullets: "لیست", checklist: "چک‌لیست",
+  cards: "کارت‌ها", compare: "مقایسه", stat: "عدد", bars: "نمودار", flow: "مراحل", timeline: "خط زمانی", icon: "آیکون", quote: "نقل‌قول", tool: "معرفی ابزار" };
+const sceneText = (d: any) => d.title ?? d.text ?? d.name ?? d.value ?? ((d.phrases || d.items || d.steps || []).map((x: any) => (typeof x === "string" ? x : x.text || x.title)).join(" | "));
+function setSceneText(type: string, d: any, v: string) {
+  const parts = v.split("|").map((x) => x.trim()).filter(Boolean);
+  if (type === "title" || type === "bullets" && false) return { ...d, title: v };
+  if (type === "keyword" || type === "quote") return { ...d, text: v };
+  if (type === "tool") return { ...d, name: v };
+  if (type === "stat") return { ...d, value: v };
+  if (type === "icon") return { ...d, label: v };
+  if (type === "words") return { ...d, phrases: parts };
+  if (type === "flow") return { ...d, steps: parts };
+  if (type === "cards") return { ...d, items: parts.map((x, i) => ({ ...(d.items?.[i] || {}), title: x })) };
+  if (type === "bars") return { ...d, items: parts.map((x, i) => ({ ...(d.items?.[i] || { value: 1 }), label: x })) };
+  return { ...d, items: parts };
+}
 
 function Num({ label, value, step = 0.05, onChange, min, max }: { label: string; value: number; step?: number; onChange: (v: number) => void; min?: number; max?: number }) {
   return (
@@ -30,6 +46,31 @@ function Num({ label, value, step = 0.05, onChange, min, max }: { label: string;
 
 export default function Inspector(p: Props) {
   const { plan, sel } = p;
+  if (sel && sel.track === "sync") {
+    const c = (plan.sync_check || []).find((x) => `${x.s}` === sel.id);
+    if (!c) return <div className="insp"><p className="muted">بخش پیدا نشد.</p></div>;
+    const fixes = plan.sync_fix || [];
+    const user = fixes.find((f) => f.by === "user" && f.s <= c.s + 0.01 && c.e <= f.e + 0.01);
+    const cur = user ? user.d : c.fixed ? c.d : c.exp;
+    const setD = (d: number | null) => {
+      const rest = fixes.filter((f) => !(f.by === "user" && f.s <= c.s + 0.01 && c.e <= f.e + 0.01));
+      p.onPlan({ sync_fix: d === null ? rest : [...rest, { id: Math.random().toString(16).slice(2, 10), s: c.s, e: c.e, d: +d.toFixed(4), by: "user" }] }, true);
+    };
+    return (
+      <div className="insp">
+        <div className="insp-h"><b>سینک این تکه</b><span className="muted small" dir="ltr">{fmt(c.s)} → {fmt(c.e)}</span><div className="grow" />
+          <button className="btn small ghost" onClick={() => p.onSeek(c.s)}>⏵ پخش</button></div>
+        <p className="small">اطمینان اندازه‌گیری: <b className={c.ok ? "ok" : "warn"}>{Math.min(100, Math.round(c.corr * 100))}٪</b>{c.fixed && " · خودکار اصلاح شد"}{user && " · تنظیم دستی"}</p>
+        <p className="muted small" dir="ltr">measured {c.d.toFixed(3)}s · map {c.exp.toFixed(3)}s · now {cur.toFixed(3)}s</p>
+        <p className="muted small">اگر لب و صدا در این تکه هماهنگ نیست، تصویر دوربین را جابه‌جا کنید (منفی = تصویر زودتر):</p>
+        <div className="row gap" dir="ltr">
+          {[-0.1, -0.04, -0.01, 0.01, 0.04, 0.1].map((x) => <button key={x} className="btn small" onClick={() => setD(cur + x)}>{x > 0 ? "+" : ""}{Math.round(x * 1000)}ms</button>)}
+        </div>
+        <Num label="فاصله‌ی دوربین (ثانیه)" step={0.005} value={cur} onChange={(v) => setD(v)} />
+        {user && <button className="btn small ghost" onClick={() => setD(null)}>برگشت به سینک خودکار</button>}
+      </div>
+    );
+  }
   if (sel && sel.track === "clip") {
     const [kind, a, b] = sel.id.split("|");
     return (
@@ -145,6 +186,29 @@ export default function Inspector(p: Props) {
             {it.note && <p className="muted small">توضیح: {it.note}</p>}
           </>
         )}
+        {sel.track === "mg_segs" && (
+          <>
+            <p className="muted small">در این بازه تصویر شما نمایش داده نمی‌شود و موشن‌گرافیک تمام‌صفحه هم‌زمان با کلمه‌های شما ساخته می‌شود. متن هر صحنه را می‌توانید عوض کنید (چند بخش را با | جدا کنید).</p>
+            <div className="row gap">
+              <button className="btn small" onClick={() => post(`/projects/${p.pid}/mt/mgseg/${it.id}/rebuild`, {})}>✦ ساخت دوباره از حرف‌ها</button>
+              <button className="btn small ghost" onClick={async () => {
+                const f = await pickFiles(FILTERS.video, false);
+                const src = f[0] || window.prompt("یا لینک یوتیوب/آپارات ویدیوی نمونه را وارد کنید:") || "";
+                if (src) post(`/projects/${p.pid}/mt/style`, { source: src, id: it.id });
+              }}>🎨 سبک از ویدیوی نمونه</button>
+            </div>
+            {it.style?.source && <p className="muted small" dir="auto">سبک: {String(it.style.source).split(/[\\/]/).pop()} · {it.style.box} · {it.style.pace}
+              <span className="row gap">{[it.style.bg, it.style.primary, it.style.accent].filter(Boolean).map((c: string) => <i key={c} className="swatch" style={{ background: c }} />)}</span></p>}
+            {(it.scenes || []).map((sc: any, i: number) => (
+              <div key={i} className="scene-row">
+                <select value={sc.type} onChange={(e) => { const sc2 = [...it.scenes]; sc2[i] = { ...sc, type: e.target.value }; set({ scenes: sc2 }); }}>
+                  {Object.entries(SCENE_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+                <input dir="auto" defaultValue={sceneText(sc.data || {}) || ""} onBlur={(e) => { const sc2 = [...it.scenes]; sc2[i] = { ...sc, data: setSceneText(sc.type, sc.data || {}, e.target.value) }; set({ scenes: sc2 }); }} />
+              </div>
+            ))}
+          </>
+        )}
         {sel.track === "inserts" && <p className="muted small">ویدیوی موشن‌گرافیک از این لحظه تمام‌صفحه با صدای خودش پخش می‌شود؛ موزیک زیر آن ساکت می‌شود.</p>}
         {sel.track === "protect" && <p className="muted small">پخش نمونه با صدای خودش: سکوت‌هایش کوتاه نمی‌شود و موزیک زیرش ساکت است.</p>}
       </div>
@@ -181,6 +245,7 @@ export default function Inspector(p: Props) {
           {plan.mg_file && <button className="btn small ghost" onClick={() => p.onPlan({ mg_file: "", mg_dur: 0, inserts: [] }, true)}>حذف</button>}
         </div>
       </Field>
+      <Background {...p} />
       <Pool {...p} />
       <Field label="کلمات کمکی برای تشخیص گفتار (نام ابزارها)"><input dir="auto" value={plan.asr_prompt} placeholder="آموزش هوش مصنوعی، Anijam، Sensei، …" onChange={(e) => p.onPlan({ asr_prompt: e.target.value }, false)} onBlur={() => p.onPlan({}, true)} /></Field>
     </div>
@@ -212,6 +277,33 @@ function Pool(p: Props) {
           <button className="x" onClick={() => call({ remove: [m.id] })}>✕</button>
         </div>
       ))}
+    </div>
+  );
+}
+
+
+/** The edit's background gradient: ready presets or your own colours. */
+function Background(p: Props) {
+  const bg = p.plan.bg;
+  const set = (patch: Partial<BgSpec>) => p.onPlan({ bg: { ...bg, ...patch } }, true);
+  return (
+    <div className="pool">
+      <div className="row"><b>پس‌زمینه</b><div className="grow" /><span className="swatch" style={{ width: 64, height: 22, borderRadius: 6, background: bgCss(bg) }} /></div>
+      <div className="bg-presets">
+        {Object.entries(p.view.bg_presets || {}).map(([k, v]) => (
+          <button key={k} title={k} className={bg.preset === k ? "on" : ""} style={{ background: bgCss(v) }} onClick={() => p.onPlan({ bg: { ...v, preset: k } }, true)} />
+        ))}
+      </div>
+      <Field label="نوع گرادینت">
+        <select value={bg.style} onChange={(e) => set({ style: e.target.value, preset: "custom" })}>
+          <option value="glow">نورهای نرم</option><option value="radial">نور مرکزی</option><option value="mesh">چهار گوشه</option><option value="linear">ساده (بالا به پایین)</option>
+        </select>
+      </Field>
+      <div className="colors">
+        {([["top", "بالا"], ["bottom", "پایین"], ["glow1", "نور ۱"], ["glow2", "نور ۲"], ["glow3", "نور ۳"]] as const).map(([k, l]) => (
+          <label key={k}><input type="color" value={(bg as any)[k]} onChange={(e) => p.onPlan({ bg: { ...bg, [k]: e.target.value.toUpperCase(), preset: "custom" } }, false)} onBlur={() => p.onPlan({}, true)} />{l}</label>
+        ))}
+      </div>
     </div>
   );
 }
