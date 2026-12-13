@@ -25,6 +25,7 @@ export default function NewProject() {
   const [auto, setAuto] = useState(true);
   const [notes, setNotes] = useState("");
   const [media, setMedia] = useState<{ path: string; note: string }[]>([]);
+  const [styleRef, setStyleRef] = useState("");
   const [ai, setAi] = useState<any>(null);
   useEffect(() => { get("/ai/status").then(setAi).catch(() => {}); }, []);
 
@@ -54,7 +55,7 @@ export default function NewProject() {
     setBusy(true);
     try {
       const assets = [f.music, f.mg].filter(Boolean);
-      const p = await post<Project>("/projects", { name, files: [{ path: f.screen, role: "screen" }, { path: f.face, role: "face" }], assets, notes, recipe: "mohtips", media });
+      const p = await post<Project>("/projects", { name, files: [{ path: f.screen, role: "screen" }, { path: f.face, role: "face" }], assets, notes, recipe: "mohtips", media, style_ref: styleRef.trim() });
       if (auto && (await ensureWhisper()) !== "cancel") {
         await post(`/projects/${p.id}/mt/step/sync`, {});
         await post(`/projects/${p.id}/mt/step/cut`, {});
@@ -108,8 +109,12 @@ export default function NewProject() {
         <label className="field">
           <span className="field-l">{t("توضیحات مخصوص این ویدیو (اختیاری)")}</span>
           <textarea rows={3} dir="auto" value={notes} onChange={(e) => setNotes(e.target.value)}
-            placeholder={t("مثلاً: موضوع Qwen4 است؛ در اینترو نتیجه‌ی ساخت بازی و سیاه‌چاله را نشان بده؛ وقتی گفتم «بریم ویدیو رو ببینیم» ویدیوی موشن‌گرافیک پخش شود.")} />
+            placeholder={t("مثلاً: موضوع Qwen4 است. اول ویدیو که درباره‌ی این هوش مصنوعی حرف می‌زنم، ویدیویی که دادم را نشان بده. یا: اول ویدیو با حرف‌هایم موشن‌گرافیک تمام‌صفحه بساز.")} />
         </label>
+        <div className="row gap">
+          <input dir="ltr" className="grow" value={styleRef} onChange={(e) => setStyleRef(e.target.value)} placeholder={t("ویدیو یا لینک نمونه‌ی سبک موشن‌گرافیک (اختیاری)")} />
+          <Btn className="small" kind="ghost" onClick={async () => { const f = await pickFiles(FILTERS.video, false); if (f[0]) setStyleRef(f[0]); }}>{t("فایل")}</Btn>
+        </div>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("نام پروژه (اختیاری)")} />
         <p className="muted small">
           {ai?.ok ? <>{t("هوش مصنوعی")}: <b>{ai.name}</b>{ai.caps?.audio ? "" : <span className="warn"> — {t("برای «کات حرفه‌ای» مدلی لازم است که صدا بشنود (مثل Gemini)")}</span>}</>

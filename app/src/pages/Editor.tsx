@@ -33,6 +33,7 @@ export default function Editor() {
   const [tool, setTool] = useState<Tool>("select");
   const [seq, setSeq] = useState(() => localStorage.getItem("vidyar.seq") !== "0");
   const [clean, setClean] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const pv = useRef<PreviewHandle>(null);
   const undo = useRef<Plan[]>([]);
   const redo = useRef<Plan[]>([]);
@@ -203,9 +204,11 @@ export default function Editor() {
     return () => window.removeEventListener("keydown", h);
   });
 
-  async function runStep(id: string) {
+  async function runStep(id: string, body: any = {}) {
+    if (id === "render" && !body.height) { setExportOpen(true); return; }
+    setExportOpen(false);
     await flushSave();
-    try { await post(`/projects/${projectId}/mt/step/${id}`, {}); } catch (e: any) { toast(e.message, "err"); }
+    try { await post(`/projects/${projectId}/mt/step/${id}`, body); } catch (e: any) { toast(e.message, "err"); }
   }
   const onSeek = useCallback((s: number) => pv.current?.seek(s), []);
 
@@ -248,6 +251,7 @@ export default function Editor() {
         </div>
       )}
       {report && st[report]?.report && <StepReport id={report} r={st[report].report} onClose={() => setReport(null)} />}
+      {exportOpen && <ExportPop pid={projectId} view={view} plan={plan} onClose={() => setExportOpen(false)} onGo={(h) => runStep("render", { height: h })} />}
       <div className="mt-mid">
         <Preview ref={pv} pid={projectId} view={view} plan={plan} version={version} output={out} seq={seq} clean={clean}
           pickPoint={pickZoom && sel?.track === "zooms" ? (x, y) => { const it = plan.zooms.find((z) => z.id === sel.id); if (it) onItem("zooms", { ...it, cx: x, cy: y, by: "user" }, true); setPickZoom(false); } : null} />
@@ -296,6 +300,7 @@ export default function Editor() {
 function StepReport({ id, r, onClose }: { id: string; r: any; onClose: () => void }) {
   const rows: [string, any][] = [];
   if (id === "sync") {
+    if (r.aoff) rows.push(["اختلاف شروع صدا و تصویر داخل فایل‌ها", `اسکرین ${Math.round(r.aoff.screen * 1000)} ms · دوربین ${Math.round(r.aoff.face * 1000)} ms`]);
     rows.push(["اختلاف زمانی دوربین", `${r.global} ثانیه`], ["اطمینان", r.corr], ["پرش‌های سینک", (r.jumps || []).length ? r.jumps.map((x: number) => fmt(x)).join("، ") : "ندارد"], ["صورت پیدا شد", r.faces]);
     if (r.lipsync) rows.push(["هماهنگی لب و صدا", r.lipsync.ok ? (r.lipsync.fixed ? `${Math.round(r.lipsync.fixed * 1000)} میلی‌ثانیه اصلاح شد` : `درست (${Math.round((r.lipsync.lag || 0) * 1000)} ms)`) : "قابل اندازه‌گیری نبود"]);
     if (r.note) rows.push(["توجه", r.note]);
@@ -306,6 +311,7 @@ function StepReport({ id, r, onClose }: { id: string; r: any; onClose: () => voi
     if (r.ai && !r.ai.error) rows.push(["کات تازه از گوش دادن", r.ai.added], ["کات خودکارِ ردشده", r.ai.rejected]);
     if (r.ai?.error) rows.push(["خطای هوش مصنوعی", r.ai.error]);
     rows.push(["پیشنهاد (خاموش)", r.suggestions], ["پخش نمونه (محافظت‌شده)", r.protect]);
+    if (r.sync_check && !r.sync_check.error) rows.push(["سینک تکه‌ها بعد از کات", `${r.sync_check.checked} تکه، ${r.sync_check.fixed} اصلاح، ${r.sync_check.low} کم‌اطمینان`]);
   } else if (id === "aicut") {
     rows.push(["موتور", r.engine]);
     if (r.map) rows.push(["کات تازه از گوش دادن", r.map.added], ["کات اشتباه برگردانده شد", r.map.rejected]);
@@ -313,11 +319,16 @@ function StepReport({ id, r, onClose }: { id: string; r: any; onClose: () => voi
     rows.push(["اتصال‌های بررسی‌شده", r.joins_checked], ["اصلاح‌شده", r.joins_fixed], ["نیاز به بررسی شما", r.joins_flagged], ["مدت نهایی", fmt(r.final)]);
     if (r.note) rows.push(["توجه", r.note]);
   } else if (id === "enhance") {
+    const ds: any[] = r.directives || [];
+    if (ds.length) rows.push(["— دستورهای توضیحات شما —", ""]);
+    for (const d of ds) rows.push([(d.done ? (d.unsure ? "⚠ " : "✓ ") : "✕ ") + (d.text || `(خودکار) ${d.file || ""}`),
+      `${d.what || d.why || ""}${d.s != null && d.done ? ` · ${fmt(d.s)}–${fmt(d.e)}` : ""}${d.unsure ? " · مطمئن نبودم، روی تایم‌لاین بررسی کنید" : ""}`]);
+    if (r.mg_segs) rows.push(["موشن‌گرافیک تمام‌صفحه", r.mg_segs]);
     rows.push(["موتور", r.engine], ["تیتر", r.title || "—"], ["پایان اینترو", fmt(r.intro_end)], ["شروع اوترو", fmt(r.out_src)], ["بی‌رول", r.broll], ["زوم", r.zooms],
       ["فصل", r.chapters], ["کارت", r.cards], ["رسانه‌های شما", `${r.media} از ${r.media_pool}`], ["حالت توضیح", r.talk], ["درج ویدیو", r.inserts], ["پنجره عمودی", r.vert ? "دارد" : "ندارد"]);
     if (r.zooms_checked || (r as any).zooms?.checked) rows.push(["زوم‌های دیده‌شده روی تصویر", JSON.stringify((r as any).zooms)]);
   } else if (id === "render") {
-    rows.push(["فایل", r.path], ["مدت", fmt(r.duration)], ["تکه‌ها", `${r.rendered} از ${r.chunks} دوباره ساخته شد`], ["بلندی کل", `${r.mix_lufs} LUFS`],
+    rows.push(["فایل", r.path], ["کیفیت", r.height >= 2160 ? "4K" : `${r.height || 1080}p`], ["مدت", fmt(r.duration)], ["تکه‌ها", `${r.rendered} از ${r.chunks} دوباره ساخته شد`], ["بلندی کل", `${r.mix_lufs} LUFS`],
       ["صدای گوینده", `${r.voice_lufs} LUFS`], ["موزیک", r.music ? `${r.music_target_lufs} LUFS (${r.music_gain_db} dB)` : "ندارد"],
       ["فریم سیاه", (r.black_segments || []).length ? r.black_segments.join("، ") : "ندارد"], ["پایان صدا", r.tail_ok ? "کامل" : "بررسی کنید"]);
     if (r.frame_review) rows.push(["بررسی تصویری فریم‌ها", r.frame_review.error ? r.frame_review.error : `${r.frame_review.problems} ایراد، ${r.frame_review.fixed} اصلاح شد`]);
@@ -332,3 +343,26 @@ function StepReport({ id, r, onClose }: { id: string; r: any; onClose: () => voi
   );
 }
 
+
+
+function ExportPop({ pid, view, plan, onClose, onGo }: { pid: string; view: MtView; plan: Plan; onClose: () => void; onGo: (h: number) => void }) {
+  const [h, setH] = useState(plan.export_h && view.heights.includes(plan.export_h) ? plan.export_h : 1080);
+  const [est, setEst] = useState<{ seconds: number; duration: number } | null>(null);
+  useEffect(() => { get(`/projects/${pid}/mt/estimate?h=${h}`).then(setEst).catch(() => setEst(null)); }, [h, pid]);
+  const all = [720, 1080, 1440, 2160];
+  const m = est ? Math.max(1, Math.round(est.seconds / 60)) : null;
+  return (
+    <div className="export-pop">
+      <div className="row"><b>کیفیت خروجی</b><div className="grow" /><button className="x" onClick={onClose}>✕</button></div>
+      <div className="q" dir="ltr">
+        {all.map((x) => (
+          <button key={x} className={h === x ? "on" : ""} disabled={!view.heights.includes(x)} onClick={() => setH(x)}
+            title={!view.heights.includes(x) ? "اسکرین‌رکورد 4K نیست" : ""}>{x >= 2160 ? "4K" : `${x}p`}</button>
+        ))}
+      </div>
+      {!view.heights.includes(2160) && <small className="muted">4K فقط وقتی فعال است که اسکرین‌رکورد 4K باشد (اسکرین شما {view.screen_h}p است).</small>}
+      {m && <small className="muted">زمان تقریبی ساخت روی این سیستم: حدود {m} دقیقه (ویدیوی {fmt(est!.duration)})</small>}
+      <button className="btn primary" onClick={() => onGo(h)}>ساخت خروجی {h >= 2160 ? "4K" : `${h}p`}</button>
+    </div>
+  );
+}
